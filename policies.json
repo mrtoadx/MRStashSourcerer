@@ -1,0 +1,11 @@
+{
+  "policies": {
+    "ExtensionSettings": {
+      "scenes-toolkit@local": {
+        "installation_mode": "force_installed",
+        "install_url": "file:///opt/scenes/scenes-toolkit.xpi"
+      }
+    },
+    "DisableAppUpdate": true
+  }
+}
