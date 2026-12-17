@@ -169,9 +169,25 @@
   }
 
   // ── Button attach + send-through-background ─────────────────────────
-  function attachButton(thumb, rule) {
+  // Per-thumb state. The click handler reads it at click time, so a rule edit
+  // can update a button in place instead of replacing it (replacing it would
+  // drop focus, hover and an in-flight "sending" state).
+  const records = new WeakMap(); // thumb -> { btn, rule, urls, titleList, sig }
+
+  const titleFor = (urls) => urls.length > 1
+    ? "Send " + urls.length + " links to JDownloader:\n" + urls.join("\n")
+    : "Send to JDownloader: " + urls[0];
+  const classFor = (rule) =>
+    "scenes-btn scenes-pos-" + (rule.position || "tr") + (rule.hoverOnly ? " scenes-hover-only" : "");
+  const sigFor = (rule, urls) => classFor(rule) + "\u0000" + keyForUrls(urls);
+
+  function idleState(rec) {
+    return sentUrls.has(keyForUrls(rec.urls)) ? "sent" : "idle";
+  }
+
+  function attachButton(thumb, rule, urls) {
     if (thumb.dataset.scenesAttached) return;
-    const urls = runExtractor(thumb, rule.urlExtractor);
+    urls = urls || runExtractor(thumb, rule.urlExtractor);
     if (!urls || !urls.length) return;
 
     thumb.dataset.scenesAttached = "1";
@@ -182,21 +198,23 @@
 
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = "scenes-btn scenes-pos-" + (rule.position || "tr") + (rule.hoverOnly ? " scenes-hover-only" : "");
-    const alreadySent = sentUrls.has(keyForUrls(urls));
-    const titleList = urls.length > 1
-      ? "Send " + urls.length + " links to JDownloader:\n" + urls.join("\n")
-      : "Send to JDownloader: " + urls[0];
-    setState(btn, alreadySent ? "sent" : "idle", titleList, urls.length);
+    btn.className = classFor(rule);
+    const rec = { btn, rule, urls, titleList: titleFor(urls), sig: sigFor(rule, urls) };
+    records.set(thumb, rec);
+    setState(btn, idleState(rec), rec.titleList, urls.length);
 
     btn.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
       if (btn.dataset.state === "sending") return;
+      const urls = rec.urls, rule = rec.rule;
       setState(btn, "sending", "Sending…", urls.length);
       const pkg = rule.packageNameTemplate
         ? applyTemplate(rule.packageNameTemplate, { url: urls.join(", ") }, thumb)
         : undefined;
+      const backToIdle = () => {
+        if (btn.dataset.state === "error") setState(btn, idleState(rec), rec.titleList, rec.urls.length);
+      };
       browser.runtime.sendMessage({
         type: "jd-send",
         payload: { urls, source: location.href, packageName: pkg }
@@ -207,15 +225,24 @@
         } else {
           const err = (res && res.error) || "error";
           setState(btn, "error", "Failed: " + err, urls.length);
-          setTimeout(() => { if (btn.dataset.state === "error") setState(btn, "idle", titleList, urls.length); }, 4000);
+          setTimeout(backToIdle, 4000);
         }
       }).catch((e) => {
         setState(btn, "error", "Failed: " + (e.message || "msg error"), urls.length);
-        setTimeout(() => { if (btn.dataset.state === "error") setState(btn, "idle", titleList, urls.length); }, 4000);
+        setTimeout(backToIdle, 4000);
       });
     });
 
     thumb.appendChild(btn);
+  }
+
+  function detachButton(thumb) {
+    const rec = records.get(thumb);
+    records.delete(thumb);
+    delete thumb.dataset.scenesAttached;
+    delete thumb.dataset.scenesHost;
+    if (rec) rec.btn.remove();
+    else thumb.querySelectorAll(".scenes-btn").forEach((b) => b.remove());
   }
 
   // ── Scan / observe ──────────────────────────────────────────────────
@@ -228,11 +255,46 @@
     });
   }
 
-  function resetAndRescan() {
-    document.querySelectorAll("[data-scenes-attached]").forEach((el) => {
-      delete el.dataset.scenesAttached;
-      delete el.dataset.scenesHost;
-      el.querySelectorAll(".scenes-btn").forEach((b) => b.remove());
+  // The first matching rule (in rule order) whose selector matches the thumb
+  // and yields URLs owns it, the same precedence scanAll() gives.
+  function ownerFor(thumb, active) {
+    for (const rule of active) {
+      if (!rule.thumbnailSelector) continue;
+      let hit = false;
+      try { hit = thumb.matches(rule.thumbnailSelector); } catch { hit = false; }
+      if (!hit) continue;
+      const urls = runExtractor(thumb, rule.urlExtractor);
+      if (urls && urls.length) return { rule, urls };
+    }
+    return null;
+  }
+
+  // Apply changed rules without tearing down the page's buttons: unchanged
+  // buttons stay the same DOM node (focus, hover and a pending send survive),
+  // changed ones are patched in place, and only thumbs no rule covers any
+  // more lose their button.
+  function reconcile() {
+    const active = rules.filter(ruleMatches);
+    document.querySelectorAll("[data-scenes-attached]").forEach((thumb) => {
+      const rec = records.get(thumb);
+      const own = rec ? ownerFor(thumb, active) : null;
+      if (!rec || !own) { detachButton(thumb); return; }
+      rec.rule = own.rule;
+      const sig = sigFor(own.rule, own.urls);
+      if (sig === rec.sig) return;
+      rec.sig = sig;
+      rec.urls = own.urls;
+      rec.titleList = titleFor(own.urls);
+      const state = rec.btn.dataset.state;
+      if (!rec.btn.classList.contains("scenes-pos-" + (own.rule.position || "tr")) ||
+          rec.btn.classList.contains("scenes-hover-only") !== !!own.rule.hoverOnly) {
+        rec.btn.className = classFor(own.rule) + " scenes-state-" + state;
+      }
+      // Leave a send in flight (or its error flash) alone; its own handler
+      // settles the button and later clicks use the new URLs.
+      if (state === "idle" || state === "sent") {
+        setState(rec.btn, idleState(rec), rec.titleList, rec.urls.length);
+      }
     });
     scanAll();
   }
@@ -242,17 +304,25 @@
     if (observerStarted || !document.body) return;
     observerStarted = true;
     const obs = new MutationObserver((muts) => {
-      for (const m of muts) if (m.addedNodes.length) { scanAll(); return; }
+      for (const m of muts) {
+        // Our own button icon swaps (setState) are not new page content.
+        if (!m.addedNodes.length || (m.target.closest && m.target.closest(".scenes-btn"))) continue;
+        scanAll();
+        return;
+      }
     });
     obs.observe(document.body, { childList: true, subtree: true });
   }
 
-  // Live-update when rules change on the options page.
+  // Live-update when rules change on the options page. The jd key is also
+  // rewritten when only the host changes ("Test JD", saving other settings),
+  // so ignore writes that leave the rules as they were.
   browser.storage.onChanged.addListener((changes, area) => {
-    if (area === "local" && changes.jd) {
-      rules = (changes.jd.newValue && changes.jd.newValue.rules) || [];
-      resetAndRescan();
-    }
+    if (area !== "local" || !changes.jd) return;
+    const next = (changes.jd.newValue && changes.jd.newValue.rules) || [];
+    if (JSON.stringify(next) === JSON.stringify(rules)) return;
+    rules = next;
+    reconcile();
   });
 
   // ── Init: pull config from background, then scan ────────────────────
