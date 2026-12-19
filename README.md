@@ -23,6 +23,35 @@ To update, paste the new version over the old one and bump `@version`.
 
 The script already checks which GM functions exist and falls back when they're missing: `localStorage` for settings (per site) and a `no-cors` `fetch` for sends (works only on `http` pages, and the result can't be read). Once MRStash provides those GM functions it should work there unchanged. The headset has no Tampermonkey menu, so open the settings there with **Alt+Shift+O** or rely on the defaults built into the script.
 
+## Using on iOS (iPhone/iPad)
+
+**Use Safari with Tampermonkey for Safari** (App Store, $2.99, iOS/iPadOS 15+, the app named just "Tampermonkey" by Jan Biniok, not the Mac-only "Tampermonkey Classic"). It's the same manager the script was written for, with the full `GM_*` API: `GM_xmlhttpRequest` + `@connect`, `GM_getValue`/`GM_setValue`, `GM_addValueChangeListener` and menu commands. Chrome, Firefox, Edge and the other iOS browsers can't run extensions at all, so on iOS only Safari, or Orion, can run userscripts.
+
+Researched in December 2026 but **not yet tried on a device**. How the managers compare for this script:
+
+| Manager (in Safari) | JD sends (`GM_xmlhttpRequest`) | Settings storage | Settings menu | Verdict |
+|---|---|---|---|---|
+| **Tampermonkey for Safari** | yes | `GM_*`, shared across sites | yes, from the extension popup | **recommended** |
+| Userscripts (free, open source) | yes (`GM_xmlhttpRequest`) | no `GM_getValue`: falls back to `localStorage`, **per site** | no, only **Alt+Shift+O** (needs a hardware keyboard) | works if you put your host/rules in `DEFAULTS` before installing |
+| Stay, Macaque | listed | `GM_getValue` listed; value-change listener unclear | Stay: yes | possible alternatives, unverified |
+| Orion (Kagi) with Tampermonkey | users report it's unreliable on iOS | | | not recommended |
+
+The script checks which `GM_*` functions exist, so it runs unchanged under all of these. Missing functions only lose the features in the table.
+
+**Install (Tampermonkey for Safari):**
+1. Install **Tampermonkey** from the App Store and open it once.
+2. Go to **Settings → Apps → Safari → Extensions** (iOS 17 and older: *Settings → Safari → Extensions*). Turn Tampermonkey on and set **All Websites → Allow**.
+3. In Safari, tap the extensions button: **AA** on iPhone, or the puzzle piece on iPad. Choose **Tampermonkey → Dashboard → +** (new script), replace the template with the whole `mrstash-sourcerer.user.js`, and save. To get the file onto the device, use AirDrop, iCloud Drive or a notes app, then copy it from there.
+4. Open a page and tap **AA → Tampermonkey**. The script's commands (**Sourcerer settings**, *Search scenes for selection*) are listed there. Set the Click'n'Load host there.
+5. The first JD send asks you to allow the cross-origin request. Choose **Always allow**. If iOS asks whether Safari may access devices on the local network, allow that too.
+
+**Limits on iOS:**
+- **Network:** the phone has to reach the Stash host (`terropox:9999`) and JD (port 9666). That means the same Wi-Fi or a VPN. Bare hostnames like `terropox` may not resolve on iOS, so use an IP address in the search URL template and JD host if they don't.
+- **Selection bubble:** a long-press selects a word, and the bubble appears below it (iOS's own Copy/Look Up menu appears above it). Dragging the selection handles doesn't send touch events to the page, so the bubble keeps the text and position from before you dragged. Tap the selected text again to refresh it, or use *Search scenes for selection* from the menu. A small fix, *not* made yet: in the `selectionchange` listener, when a selection exists, call `scheduleBubble` with a longer delay (about 400 ms) as well as hiding it when the selection goes away. That makes the bubble follow handle drags.
+- **+ buttons:** there's no hover on touch, so set `"hoverOnly": false` in any rule you use on iOS. Taps on the button are already stopped before the card underneath sees them.
+- **Storage:** settings on iOS are separate from your desktop browser, so copy the rules JSON across. With the `localStorage` fallback (Userscripts), settings are stored per site, and Safari can clear them for sites you haven't visited for a while.
+- **Keyboard:** **Alt+Shift+O** works only with a hardware keyboard. Use the menu instead.
+
 ## Settings
 
 Open them from Tampermonkey menu → **Sourcerer settings**, or press **Alt+Shift+O** on any page. The settings panel opens over the page; **Esc** or **Close** dismisses it. Settings are saved with `GM_setValue`, so they apply on every site, and rule changes reach open tabs straight away. Existing buttons are updated in place: focus, hover, a send in progress and ✓ states are kept. Saving only the host or search settings doesn't touch the buttons.
