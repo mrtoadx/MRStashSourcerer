@@ -1,42 +1,35 @@
-# MRStashSourcerer — Scenes Toolkit (Firefox extension)
+# MRStash Sourcerer
 
-MRStashSourcerer holds **Scenes Toolkit**, a Firefox WebExtension (Manifest V3) for finding and collecting scenes while you browse other sites. It has two features:
+A Tampermonkey userscript (`mrstash-sourcerer.user.js`) for finding and collecting scenes while you browse other sites. It has two features:
 
-1. **Library search (right-click).** Highlight text on any page, right-click, and choose *Search scenes for "…"*. A search opens in your self-hosted library (by default `http://terropox:9999/scenes?q={q}`), so you can see whether you already have something before downloading it.
-2. **Send-to-JDownloader buttons.** On sites that match one of your rules, the extension adds a small round **+** button to each thumbnail or card. Clicking it sends that card's download link(s) to JDownloader through its Click'n'Load endpoint (`POST <host>/flash/add`), with a package name built from the card. The button shows its state: green **+** idle, blue spinner sending, teal **✓** sent, red **✗** failed. A ✓ is remembered for the rest of the tab session.
+1. **Search your Stash library from any page.** Select some text, such as a scene title or performer name, and a blue **🔍 Search scenes for "…"** bubble appears next to it. Press it and your Stash search opens (by default `http://terropox:9999/scenes?q={q}`), so you can see whether you already have something before downloading it. The same search is in the Tampermonkey menu as *Search scenes for selection*.
+2. **Send-to-JDownloader buttons.** On sites that match one of your rules, the script adds a small round **+** button to each thumbnail or card. Pressing it sends that card's download link(s) to JDownloader's Click'n'Load endpoint (`POST <host>/flash/add`), with a package name built from the card. The button shows its state: green **+** idle, blue spinner sending, teal **✓** sent, red **✗** failed (with an error message in the corner of the page). A ✓ is remembered for the rest of the tab session. Pressing the button never opens the card or link underneath it.
 
-It is **not a Stash plugin**. It runs in the browser, not inside Stash, so it isn't listed in [MRStashRepository](https://github.com/mrtoadx/MRStashRepository)'s plugin index (see [Relationship to MRStashRepository](#relationship-to-mrstashrepository)).
+This isn't a Stash plugin: it runs in the browser, not inside Stash. It doesn't belong in MRStashRepository's plugin index.
 
-## Files
+Until 2026-12-18 this repo held the same features as a Firefox extension ("Scenes Toolkit", with a right-click menu instead of the bubble). That version is in the git history, up to commit `924008e`.
 
-| File | Purpose |
-|---|---|
-| `manifest.json` | Extension manifest. Add-on id `scenes-toolkit@local`, Firefox 115+. |
-| `background.js` | Background script. Owns the right-click menu and does all network I/O to JDownloader (so page CORS doesn't block it). Answers `get-config`, `jd-send`, `jd-test` and `notify` messages. |
-| `content.js` | Runs on every page. Matches rules against the URL, finds thumbnails, extracts URLs, and adds and updates the buttons. A `MutationObserver` picks up cards added later (infinite scroll). |
-| `options.js` | Settings page logic: search URL, menu label, JD host with a *Test connection* button, and a JSON editor for site rules. |
-| `policies.json` | Firefox enterprise policy that force-installs the extension from `file:///opt/scenes/scenes-toolkit.xpi` and turns off app updates. |
-| `scenes-toolkit.xpi` | The packaged extension: the zip you actually install. |
-| `tests/content_refresh_test.js` | jsdom regression test for how buttons behave when settings change (task #227). |
+## Install (Firefox + Tampermonkey)
 
-**Only in the `.xpi`:** `defaults.js` (shared defaults and `loadConfig()`), `content.css` (button styles), `options.html`, `options.css` and `icons/` exist only inside `scenes-toolkit.xpi`, not as loose files in the repo. To edit them, extract them first: `unzip scenes-toolkit.xpi defaults.js content.css options.html options.css 'icons/*'`.
+1. Install the Tampermonkey add-on.
+2. Tampermonkey icon → **Create a new script…**, delete the template, paste the whole `mrstash-sourcerer.user.js` file, and press **Ctrl+S**. You can also use Dashboard → Utilities → *Import from file*.
+3. Reload any page. The first time a JD send goes to a new host, Tampermonkey asks you to allow the cross-origin request. Choose **Always allow** (or *Always allow all domains*).
 
-## Install
+To update, paste the new version over the old one and bump `@version`.
 
-The extension isn't signed by Mozilla, so use Firefox ESR, Developer Edition or Nightly with `xpinstall.signatures.required` set to `false`. Then choose one of these:
+### In the MRStash headset browser
 
-- **Temporary (for testing):** open `about:debugging` → *This Firefox* → *Load Temporary Add-on…* and pick `scenes-toolkit.xpi`. It is removed when Firefox restarts.
-- **Permanent, by policy:** copy `scenes-toolkit.xpi` to `/opt/scenes/` and copy `policies.json` to Firefox's policies location (for example `/etc/firefox/policies/policies.json`, or `distribution/policies.json` in the Firefox install directory). Restart Firefox.
+**Not yet.** The MRStash browser currently runs only `@grant none` scripts. This script needs `GM_xmlhttpRequest` to reach JDownloader, because JD is a plain-`http` LAN address and an `https` page isn't allowed to call it directly (mixed content and CORS). It also uses `GM_getValue` and `GM_setValue` so the rules are shared by every site. MRStash will list it as *skipped: needs GM_xmlhttpRequest…* until its planned GM shim ("Phase 2" in `MRStashDocs/browser-userscripts.md`) is built.
 
-To open the settings, go to `about:addons` → Scenes Toolkit → *Preferences*. The settings page opens in a tab.
+The script already checks which GM functions exist and falls back when they're missing: `localStorage` for settings (per site) and a `no-cors` `fetch` for sends (works only on `http` pages, and the result can't be read). Once MRStash provides those GM functions it should work there unchanged. The headset has no Tampermonkey menu, so open the settings there with **Alt+Shift+O** or rely on the defaults built into the script.
 
-## Configuration
+## Settings
 
-Settings are stored in `browser.storage.local` under two keys, `search` and `jd`. The defaults are in `defaults.js`, and `options.js` has its own copy.
+Open them from Tampermonkey menu → **Sourcerer settings**, or press **Alt+Shift+O** on any page. The settings panel opens over the page; **Esc** or **Close** dismisses it. Settings are saved with `GM_setValue`, so they apply on every site, and rule changes reach open tabs straight away. Existing buttons are updated in place: focus, hover, a send in progress and ✓ states are kept. Saving only the host or search settings doesn't touch the buttons.
 
-- **Search URL template:** `{q}` is replaced with the URL-encoded selection. If there's no `{q}`, the selection is added to the end.
-- **Menu label:** `%s` shows the selected text.
-- **Click'n'Load host:** for example `http://192.168.1.123:9666` (the default port for JDownloader's Click'n'Load). Use *Test connection* to check it.
+- **Search URL template:** `{q}` is replaced with the URL-encoded selection. Without `{q}`, the selection is added to the end.
+- **Bubble label:** `%s` shows the selected text, shortened. You can also turn the bubble off, or choose whether results open in a new tab.
+- **Click'n'Load host:** for example `http://192.168.1.123:9666`. *Test connection* checks it.
 - **Site rules:** a JSON array. Each rule looks like this:
 
 ```json
@@ -66,37 +59,31 @@ Settings are stored in `browser.storage.local` under two keys, `search` and `jd`
   - `self_attr`: an attribute on the card itself.
   - `dataset`: a `data-{key}` value on the card.
   - `regex_replace`: rewrites an attribute with a regex, for example to turn a thumbnail URL into a video URL.
+- Relative links are turned into absolute URLs before they're sent.
 - With `preferQuality: true`, each card sends only its highest-quality link(s). Quality is read from the link's label (480p/SD … 1080p/FHD … 2160p/4K … 8K). If no quality is detected, every link is sent.
 - Template placeholders: `{pageTitle}`, `{host}`, `{pathname}`, `{path[N]}`, `{url}`, `{thumbText:SEL}` and `{thumbAttr:SEL@ATTR}`.
 - `position` sets the button corner (`tr`, `tl`, `br` or `bl`). `hoverOnly` shows the button only while the card is hovered.
 - If more than one rule matches a card, the first rule in the list that produces URLs owns it.
 
-The full reference is also under *Rule format & extractor reference* on the settings page.
+The full reference is also under *Rule format & extractor reference* in the settings panel. The defaults (including one example rule) are in `DEFAULTS` at the top of the script.
 
-Rule edits apply live to open tabs. Existing buttons are updated in place: focus, hover, a send in progress and ✓ states are kept. Saving only the host, or using *Test connection*, doesn't touch the buttons.
+## Tests
 
-## Development
+```
+JSDOM_PATH=~/dev/cloudcli/node_modules/jsdom node tests/userscript_test.js
+```
 
-- **Test:** `node tests/content_refresh_test.js`. It needs `jsdom`. If jsdom isn't installed globally, point `JSDOM_PATH` at a copy, for example `JSDOM_PATH=~/dev/cloudcli/node_modules/jsdom node tests/content_refresh_test.js`. Every line should print `PASS`.
-- **Rebuild the xpi** after editing a loose file: `zip scenes-toolkit.xpi content.js` (list whichever files changed). This updates those entries in the existing archive and leaves the xpi-only files alone. Commit the source file and the xpi together.
-- Bump `version` in `manifest.json` (and update it in the xpi) when you ship a change that Firefox should treat as an update.
+Leave out `JSDOM_PATH` if jsdom is installed where Node can find it. The tests run the script in jsdom with Tampermonkey's `GM_*` functions stubbed. Every line should print `PASS`. They cover:
 
-## Recent changes
+- buttons kept in place across settings changes (the task #227 behavior);
+- the JD request;
+- error handling;
+- presses on the button not reaching the card or link underneath;
+- the selection bubble;
+- the settings panel.
 
-- **Task #227 (`c83b7b7`, 2026-12-17): buttons survive settings changes.** Before, any write to the `jd` setting removed every button on every open tab and added them back. That happened on rule edits, and also on *Test connection* and on saves that changed only the host. Focus, hover and a send in progress were lost, and a button could flash back to **+** mid-send. Now:
-  - Writes that don't change the rules are ignored.
-  - Rule edits are applied in place. A button keeps its DOM node and only its position, URLs or tooltip are updated. Only cards that no rule covers any more lose their button.
-  - The page watcher ignores the extension's own icon changes, so they don't trigger rescans.
-  - A jsdom regression test was added, and `content.js` inside the xpi was updated.
-- **`4498e61` (2026-09-07): initial import** of the extension and the built xpi.
+## History
 
-Task #286 (Civitai quick-collect) was first expected to be in this repo, but that userscript lives in `MRStashDocs/userscripts/civitai-quick-collect/`. Nothing here was changed for it.
-
-## Relationship to MRStashRepository
-
-MRStashRepository publishes **Stash plugins**. `build_site.sh` builds the index from each plugin's `.yml` manifest, and Stash installs those plugins on the server. Scenes Toolkit is a Firefox add-on with no `.yml`, so syncing it there wouldn't make it installable from Stash. It would only ship an extra zip that Stash can't use. It is therefore deliberately left out of `plugins.txt` and the `repoupdate` alias. If you want an install link, attach `scenes-toolkit.xpi` to a GitHub release of this repo instead.
-
-## Known issues / to check
-
-- `background.js` starts with `importScripts("defaults.js")`, and the manifest loads only `background.js` as a background script. Firefox MV3 background scripts run as an event page, not a worker, so `importScripts` may not exist there. If so, the right-click menu, settings loading and JD sends would all fail. If the extension seems dead, check the background console (`about:debugging` → *Inspect*). The likely fix is `"scripts": ["defaults.js", "background.js"]` in the manifest, with the `importScripts` line removed. This hasn't been tested in a real browser.
-- Real hosts are hard-coded as defaults (`terropox:9999`, `192.168.1.123:9666`). Change them on the settings page for other setups.
+- **2026-12-18 (task #290):** the extension was rewritten as this userscript. The right-click menu became the selection bubble plus a Tampermonkey menu entry. The options page became an in-page settings panel. Browser notifications became an in-page message. Clicks on the + button are now stopped before the page's own handlers see them (the lesson from the Civitai quick-collect fix in task #286). Relative links are now sent as absolute URLs.
+- **Task #227 (`c83b7b7`, 2026-12-17):** buttons survive settings changes. Rule edits are applied in place instead of removing and re-adding every button, writes that don't change the rules are ignored, and the page watcher ignores the script's own icon changes.
+- **`4498e61` (2026-09-07):** initial import of the Firefox extension.
