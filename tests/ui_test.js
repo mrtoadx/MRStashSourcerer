@@ -61,7 +61,9 @@ w.fetch = async (url, opts) => {
   if (m && assets[m[1]]) return { ok: true, json: async () => JSON.parse(JSON.stringify(assets[m[1]])) };
   return { ok: false, json: async () => null };
 };
-w.confirm = () => true;
+// Native dialogs must not be used (embedded browsers don't show them); the in-page dialog is clicked instead.
+let nativeDialogs = 0;
+w.confirm = w.alert = w.prompt = () => { nativeDialogs++; return true; };
 
 for (const f of [path.join(reactDir, 'umd/react.development.js'), path.join(reactDomDir, 'umd/react-dom.development.js')]) {
   w.eval(fs.readFileSync(f, 'utf8'));
@@ -132,14 +134,43 @@ const byText = (sel, re) => [...d.querySelectorAll(sel)].find(e => re.test(e.tex
   ok(await until(() => d.querySelectorAll('.src-rule').length === 1), 'saved rule listed');
   const imp = await until(() => byText('.src-btn', /Import 2 rules from Sanitize/));
   ok(imp, 'Sanitize import offered');
+  const key = (k, opts) => d.activeElement.dispatchEvent(new w.KeyboardEvent('keydown', { key: k, bubbles: true, ...opts }));
   click(byText('.src-btn', /Import 2 rules from Sanitize/));
-  ok(await until(() => configured.length === 2), 'import saves rules');
+  ok(await until(() => d.querySelector('.src-confirm')), 'import asks in an in-page dialog');
+  ok(/Copy 2 rules/.test(d.querySelector('.src-confirm').textContent), 'dialog shows the confirm message');
+  ok(d.activeElement === d.querySelector('.src-confirm-ok'), 'dialog focuses its OK button');
+  key('Tab');
+  ok(d.activeElement === d.querySelector('.src-confirm-cancel'), 'Tab moves focus to Cancel');
+  key('Tab');
+  ok(d.activeElement === d.querySelector('.src-confirm-ok'), 'Tab wraps inside the dialog');
+  key('Escape');
+  ok(await until(() => !d.querySelector('.src-confirm')), 'Esc cancels the dialog');
+  ok(d.querySelector('.src-modal') && configured.length === 1, 'Esc in the dialog leaves the modal open and saves nothing');
+  click(byText('.src-btn', /Import 2 rules from Sanitize/));
+  ok(await until(() => d.querySelector('.src-confirm')), 'dialog reopens');
+  key('Enter');
+  ok(await until(() => configured.length === 2), 'import saves rules (Enter confirms)');
+  ok(!d.querySelector('.src-confirm'), 'dialog closes after confirming');
   const rules = JSON.parse(configured[1].input.folder_tag_rules);
   ok(rules.length === 2 && rules[0].tags.map(t => t.id).join() === '12,13' && rules[0].kinds.join() === 'scenes,images',
     'imported rules merged per folder (tags and kinds unioned)');
   ok(configured[1].input.civitai_creator_as === 'performer', 'rule save keeps the Civitai settings');
   click(d.querySelectorAll('.src-node')[1] || d.querySelector('.src-node'));
   ok(await until(() => /\(3\)/.test((d.querySelector('.src-kinds') || {}).textContent || '')), 'folder counts shown');
+
+  // Delete rule: Cancel keeps it, the dialog's confirm button deletes it.
+  click(d.querySelector('.src-rule .src-icon-btn'));
+  ok(await until(() => d.querySelector('.src-confirm')) && /Delete the rule for \/data\/Inbox/.test(d.querySelector('.src-confirm').textContent),
+    'delete asks in an in-page dialog');
+  click(d.querySelector('.src-confirm-cancel'));
+  ok(await until(() => !d.querySelector('.src-confirm')) && configured.length === 2 && d.querySelectorAll('.src-rule').length === 2,
+    'Cancel keeps the rule');
+  click(d.querySelector('.src-rule .src-icon-btn'));
+  await until(() => d.querySelector('.src-confirm'));
+  click(d.querySelector('.src-confirm-ok'));
+  ok(await until(() => configured.length === 3) && JSON.parse(configured[2].input.folder_tag_rules).length === 1, 'confirm deletes the rule');
+  ok(await until(() => d.querySelectorAll('.src-rule').length === 1), 'deleted rule disappears');
+  ok(nativeDialogs === 0, 'no native confirm/alert/prompt used');
 
   // Switching back keeps the Civitai tab's state; Esc closes.
   click(byText('.src-tab-btn', /Civitai Info/));
