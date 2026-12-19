@@ -2,3 +2,6 @@ __pycache__/
 *.pyc
 assets/*.json
 assets/*.tmp
+assets/*.lock
+assets/civitai_sync_archives/
+assets/civitai_sync_listings/
