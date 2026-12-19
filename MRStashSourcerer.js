@@ -887,6 +887,10 @@
   const SYNC_VIEW_FILE = "civitai_sync.json";
   const SYNC_STATUS_FILE = "civitai_sync_status.json";
   const SYNC_LIST_FILE = "civitai_collections.json";
+  const IMPORT_FILE = "civitai_import.json";
+  const IMPORT_TASK = "Import from Civitai Collection Sync";
+  const IMPORT_STATE_SETTING = "civitai_sync_import_state";
+  const IMPORT_MAP_SETTING = "civitai_sync_import_map";
   const KEY_SETTING = "civitai_api_key";
   const COLLECTIONS_SETTING = "civitai_sync_collections";
   const LOOP_TASK = "Sync Civitai collections (keeps running)";
@@ -1178,6 +1182,8 @@
         ce(IconFolder), " ", ce("code", { title: c.folder }, c.folder),
         ce("button", { className: "src-btn src-btn-secondary src-btn-sm", disabled: busy, onClick: onFolder }, "Change")),
       !syncable && ce("div", { className: "src-cwarn" }, `${c.type} collections aren't synced by Sourcerer.`),
+      s.docker_overlap && c.enabled && ce("div", { className: `src-cline src-coverlap ${s.docker_overlap.active ? "src-cbad" : "src-cwarn"}` },
+        "⚠ ", s.docker_overlap.message),
       total != null
         ? ce(React.Fragment, null,
             ce(SyncBar, { have, total }),
@@ -1232,6 +1238,10 @@
     const [work, setWork]           = useState({});      // what's in flight: { list: "msg", add: "msg", ... }
     const [message, setMessage]     = useState("");
     const [errorMsg, setErrorMsg]   = useState("");
+    const [impSource, setImpSource] = useState("");
+    const [impMap, setImpMap]       = useState("");
+    const [impReport, setImpReport] = useState(null);   // civitai_import.json
+    const [showImport, setShowImport] = useState(false);
     const aliveRef = useRef(true);
     const [askConfirm, confirmDialog] = useConfirm();
     const [pickFolder, pickerDialog] = useFolderPicker();
@@ -1245,6 +1255,8 @@
       setHasKey(!!String(cfg[KEY_SETTING] || "").trim());
       setCols(rawCollections(cfg).map(normCollection));
       setRoot(String(cfg.civitai_sync_root || ""));
+      setImpSource(String(cfg[IMPORT_STATE_SETTING] || ""));
+      setImpMap(String(cfg[IMPORT_MAP_SETTING] || ""));
       const p = {};
       for (const [k] of PACING) p[k] = cfg[k] === undefined || cfg[k] === null ? "" : String(cfg[k]);
       for (const [k] of PACING_FLAGS) p[k] = asFlag(cfg[k]);
@@ -1273,6 +1285,7 @@
       aliveRef.current = true;
       reloadConfig();
       fetchAssetJSON(SYNC_LIST_FILE).then(f => { if (f && aliveRef.current) setFound(f); }).catch(() => {});
+      fetchAssetJSON(IMPORT_FILE).then(f => { if (f && aliveRef.current) setImpReport(f); }).catch(() => {});
       poll().then(({ v, j }) => {
         // An old (or missing) view: refresh it, unless a sync task is busy (it would have to step aside).
         const syncing = (j || []).some(x => isTaskJob(x, LOOP_TASK) || isTaskJob(x, ONCE_TASK));
@@ -1423,6 +1436,25 @@
       } catch (e) { if (aliveRef.current) setErrorMsg(e.message); }
     }
 
+    // ── Taking over from the Docker service (Civitai Collection Sync)
+    async function runImport(dry) {
+      if (!impSource.trim()) { setErrorMsg("Enter the Docker service's state folder as Stash sees it (it holds state.json and archives/)."); return; }
+      if (!dry && !await askConfirm("Take over these collections from Civitai Collection Sync?\n" +
+        "Its archives are copied and files already on disk are skipped, so nothing is downloaded again. " +
+        "Turn the collections off in the Docker service (or stop its container) before Sourcerer syncs them.",
+        { title: "Import from the Docker service?", okLabel: "Import" })) return;
+      setMessage("");
+      try {
+        const s = await task("import", dry ? "Reading the Docker service's state…" : "Importing from the Docker service…", IMPORT_TASK,
+          { source: impSource.trim(), map: impMap.trim(), dry_run: dry ? "true" : "false" });
+        const f = await fetchAssetJSON(IMPORT_FILE).catch(() => null);
+        if (!aliveRef.current) return;
+        if (f) setImpReport(f);
+        if (!dry) { await reloadConfig(); await poll(); }
+        if (s) setMessage(s.message[0].toUpperCase() + s.message.slice(1) + ".");
+      } catch (e) { if (aliveRef.current) setErrorMsg(e.message); }
+    }
+
     // ── Pacing
     const pacingDirty = JSON.stringify(pacing) !== JSON.stringify(savedPacing);
     const pacingErrors = PACING.filter(([k, , kind]) => {
@@ -1559,6 +1591,46 @@
               linkFolder ? ce("code", null, linkFolder) : root ? `default: ${root}/<collection name>` : "no folder chosen"),
             ce("button", { className: "src-btn src-btn-primary src-link-add", disabled: busy || !!work.add || !link.trim(), onClick: addLink },
               work.add ? ce(IconSpinner) : ce(IconPlus), " Add"))),
+
+        // Moving over from the Docker service
+        ce("button", { className: `src-btn src-btn-secondary src-import-toggle ${showImport ? "src-btn-on" : ""}`, onClick: () => setShowImport(!showImport) },
+          ce(IconFolder), " Move over from Civitai Collection Sync (Docker)"),
+        showImport && ce("div", { className: "src-card src-import" },
+          ce("div", { className: "src-opt-hint" },
+            "Takes over the Docker service's Image and Post collections with their folders. Its download archives are copied and files " +
+            "already on disk are recognised by the Civitai id in their name, so nothing is downloaded again. Model collections (poses, " +
+            "workflows) stay with the Docker service. Preview first; it reads the Docker files and changes nothing."),
+          ce("label", { className: "src-opt" },
+            ce("span", { className: "src-opt-label" }, "Docker service's state folder, as Stash sees it"),
+            ce("input", { className: "src-input src-import-source", type: "text", spellCheck: false, value: impSource, disabled: busy,
+              placeholder: "/civitai-collection-sync/state", onChange: e => setImpSource(e.target.value) }),
+            ce("span", { className: "src-opt-hint" }, "The folder with state.json and archives/ (its /state volume). Mount it into Stash, read-only is fine.")),
+          ce("label", { className: "src-opt" },
+            ce("span", { className: "src-opt-label" }, "Path mapping: Docker path = Stash path"),
+            ce("input", { className: "src-input src-import-map", type: "text", spellCheck: false, value: impMap, disabled: busy,
+              placeholder: "/media=/data/civitai", onChange: e => setImpMap(e.target.value) }),
+            ce("span", { className: "src-opt-hint" }, "Where Stash sees the Docker service's /media volume. Several: separate with ;. Empty = the same paths.")),
+          ce("div", { className: "src-cs-row" },
+            ce("button", { className: "src-btn src-btn-secondary src-import-preview", disabled: busy || !!work.import, onClick: () => runImport(true) },
+              work.import ? ce(IconSpinner) : null, " Preview"),
+            ce("button", { className: "src-btn src-btn-primary src-import-run", disabled: busy || !!work.import, onClick: () => runImport(false) },
+              " Import")),
+          view && view.docker && view.docker.error && ce("div", { className: "src-cwarn src-import-docker-error" },
+            "Can't check for the Docker service syncing the same folders: ", view.docker.error),
+          impReport && ce("div", { className: "src-import-report" },
+            ce("div", { className: "src-muted" }, `${impReport.dry_run ? "Preview" : "Imported"} ${ago(impReport.at)} from `, ce("code", null, impReport.source)),
+            (impReport.collections || []).map(r => ce("div", { key: r.id, className: `src-import-row src-import-${r.action}` },
+              ce("div", { className: "src-found-main" },
+                ce("strong", null, r.name), ce("span", { className: "src-muted" }, ` ${r.type}${r.enabled ? "" : " · off"}`),
+                ce("div", { className: "src-muted" }, ce("code", null, r.docker_folder), " → ", r.folder ? ce("code", null, r.folder) : "not mapped"),
+                ["added", "merged"].includes(r.action) && ce("div", { className: "src-muted" },
+                  `${num(r.archive)} in its download archive · ${num(r.on_disk)} files recognised on disk`),
+                r.note && ce("div", { className: r.action === "error" ? "src-cbad" : "src-muted" }, r.note),
+                ["added", "merged"].includes(r.action) && r.enabled && r.active &&
+                  ce("div", { className: "src-cwarn" }, "Still syncing in the Docker service: turn it off there before Sourcerer syncs it.")),
+              ce("span", { className: `src-pill ${r.action === "error" ? "src-pill-warn" : ["added", "merged"].includes(r.action) ? "src-pill-ok" : ""}` },
+                { added: impReport.dry_run ? "will be added" : "added", merged: impReport.dry_run ? "will merge" : "merged",
+                  kept: "stays in Docker", skipped: "left as is", error: "problem" }[r.action] || r.action))))),
 
         // Pacing and settings
         ce("button", { className: `src-btn src-btn-secondary src-pacing-toggle ${showPacing ? "src-btn-on" : ""}`, onClick: () => setShowPacing(!showPacing) },

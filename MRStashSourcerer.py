@@ -42,6 +42,8 @@ Plugin modes (`args.mode`):
     collections_sync        the sync loop: a round every few hours, stepping aside for other jobs
     collections_sync_once   finish or start one round (`collection`: just that one, now)
     collections_stop        stop the loop
+    collections_import      take over Civitai Collection Sync's (Docker) collections and archives:
+                            `source` (its state folder), `map` (/media=/stash/path), `dry_run`
     (hookContext)           Scene/Image/Gallery.Create.Post: folder rules, plus Civitai info
                             for new scenes unless civitai_disable_hook is on
 
@@ -878,7 +880,8 @@ def folder_rules_apply(stash, settings, log):
 
 
 SYNC_MODES = ("collections_list", "collections_add", "collections_remove", "collections_recheck",
-              "collections_status", "collections_sync", "collections_sync_once", "collections_stop")
+              "collections_status", "collections_sync", "collections_sync_once", "collections_stop",
+              "collections_import")
 
 
 def sync_state_dir(settings):
@@ -927,6 +930,9 @@ def collections_task(stash, settings, mode, args, log):
         msg = cs.task_recheck(settings, state_dir, args)
     elif mode == "collections_stop":
         msg = cs.task_stop(state_dir)
+    elif mode == "collections_import":
+        msg = cs.task_import(stash, settings, PLUGIN_ID, state_dir, args, ASSETS_DIR)
+        settings = stash.plugin_settings()
     else:
         msg = "status refreshed"
     view = cs.write_view(cs.Store(state_dir), cs.SyncSettings(settings), ASSETS_DIR, time.time())

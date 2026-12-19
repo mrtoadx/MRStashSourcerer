@@ -164,6 +164,7 @@ class SyncSettings:
 
     def __init__(self, raw):
         s = raw or {}
+        self.raw = s
         self.key = str(s.get(KEY_SETTING) or "").strip()
         self.site = (str(s.get("civitai_sync_site") or "").strip() or DEFAULT_API_SITE).rstrip("/")
         self.root = norm_folder(s.get("civitai_sync_root") or "")
@@ -845,8 +846,30 @@ class Store:
         with open(path, "a", encoding="utf-8") as fh:
             fh.write(f"{iid}\n")
 
+    # -- the Docker service's archive, imported: file uuids (what gallery-dl's archive keys on)
+    def uuids_path(self, cid, folder):
+        return self.archive_path(cid, folder)[:-len(".txt")] + ".uuids.txt"
+
+    def uuids_load(self, cid, folder):
+        try:
+            with open(self.uuids_path(cid, folder), encoding="utf-8") as fh:
+                return {line.strip() for line in fh if line.strip()}
+        except OSError:
+            return set()
+
+    def uuids_add(self, cid, folder, uuids):
+        new = set(uuids) - self.uuids_load(cid, folder)
+        if not new:
+            return 0
+        path = self.uuids_path(cid, folder)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.writelines(f"{u}\n" for u in sorted(new))
+        return len(new)
+
     def archive_forget(self, cid):
-        """Re-check: forget what was downloaded (only our own archive files; no media is touched)."""
+        """Re-check: forget what was downloaded (our own archive files and the imported Docker
+        archive; no media is touched)."""
         d = os.path.join(self.dir, "civitai_sync_archives")
         n = 0
         try:
@@ -1261,6 +1284,7 @@ class Syncer:
         result, error = "ok", None
         try:
             self.check_folder(folder)
+            self._warn_overlap(c)
             os.makedirs(folder, exist_ok=True)
             self._sync_items(c, round_id)
             if self.prog["failed"]:
@@ -1275,6 +1299,11 @@ class Syncer:
             self.say("e", f"collection {cid}: {exc}")
         self._save_progress(round_id, cid)
         return self._close_collection(c, result, error)
+
+    def _warn_overlap(self, c):
+        hits = docker_overlap_map(self.s.raw, self.clock.now())[0].get(c["id"])
+        if hits:
+            self.say("w", f"collection {c['id']}: {overlap_message(hits)}")
 
     def _close_collection(self, c, result, error):
         cid, p = c["id"], self.prog
@@ -1321,7 +1350,10 @@ class Syncer:
         archive = self.store.archive_load(cid, c["folder"])
         entries = self._listing(cid, round_id, info["type"])
         self.cur["total"] = len(entries) if info["type"] == "Image" else None
-        ctx = {"col": col, "archive": archive, "posts": {}, "broken": False}
+        # also skipped: what the Docker service downloaded (its archive, imported as uuids) and files
+        # already in the folder under their image id, whatever their extension or name pattern
+        ctx = {"col": col, "archive": archive, "posts": {}, "broken": False,
+               "uuids": self.store.uuids_load(cid, c["folder"]), "on_disk": folder_ids(c["folder"])}
         for i in range(self.prog["position"], len(entries)):
             entry = entries[i]
             if info["type"] == "Image":
@@ -1372,14 +1404,18 @@ class Syncer:
         kw["url"] = urls[0]
         name = f"{iid}.{ext}"
         path = os.path.join(c["folder"], name)
-        if str(iid) in ctx["archive"] or os.path.exists(path):
+        have = path if os.path.exists(path) else None
+        if not have and ctx["on_disk"].get(str(iid)):
+            have = os.path.join(c["folder"], ctx["on_disk"][str(iid)])
+        uuid = str(f.get("uuid") or "")
+        if str(iid) in ctx["archive"] or (uuid and uuid in ctx["uuids"]) or have:
             if str(iid) not in ctx["archive"]:
                 self.store.archive_add(c["id"], c["folder"], iid)
                 ctx["archive"].add(str(iid))
             self.prog["skipped"] += 1
             self.cur["skipped"] = self.prog["skipped"]
-            if os.path.exists(path):
-                self._backfill(path, kw, ctx)
+            if have and os.path.exists(have):
+                self._backfill(have, kw, ctx)
             return
         cap = c["max_files"] if c.get("max_files") is not None else self.s.max_files
         if cap and self.prog["downloaded"] >= cap:
@@ -1594,6 +1630,301 @@ class Syncer:
         return got
 
 
+# ---------------------------------------------------------------- taking over from Civitai Collection Sync
+
+IMPORT_FILE = "civitai_import.json"
+IMPORT_STATE_SETTING = "civitai_sync_import_state"
+IMPORT_MAP_SETTING = "civitai_sync_import_map"
+COLLSYNC_MEDIA = "/media"            # the Docker service's media volume, as its container sees it
+ACTIVE_GRACE = 3600                  # a Docker collection that ran within 2 intervals + this is "active"
+
+
+def parse_path_map(text):
+    """'/media=/data/civitai' (several separated by ';' or new lines): Docker path -> Stash path.
+    Longest prefix first. Raises SyncError for a malformed pair."""
+    pairs = []
+    for part in re.split(r"[\n;]+", str(text or "")):
+        part = part.strip()
+        if not part:
+            continue
+        src, sep, dst = part.partition("=")
+        src, dst = norm_folder(src), norm_folder(dst)
+        if not sep or not src.startswith("/") or not dst.startswith("/"):
+            raise SyncError(f"path mapping {part!r}: write it as /docker/path=/stash/path")
+        pairs.append((src, dst))
+    pairs.sort(key=lambda p: len(p[0]), reverse=True)
+    return pairs
+
+
+def map_path(path, pairs):
+    """The Stash path for a Docker path, or None when no pair covers it. With no pairs the path is
+    taken as it is (the Docker service and Stash see the files at the same path)."""
+    path = norm_folder(path)
+    if not pairs:
+        return path
+    for src, dst in pairs:
+        if path_is_under(path, src):
+            rest = path[len(src):].lstrip("/") if src != "/" else path.lstrip("/")
+            return norm_folder(f"{dst}/{rest}") if rest else dst
+    return None
+
+
+def collsync_target_path(target):
+    t = str(target or "").strip().strip("/")
+    return f"{COLLSYNC_MEDIA}/{t}" if t else COLLSYNC_MEDIA
+
+
+def collsync_archive_path(state_dir, cid, target):
+    """collsync/state.py archive_path(): one gallery-dl SQLite archive per collection and target."""
+    h = hashlib.sha1(str(target).encode()).hexdigest()[:10]
+    return os.path.join(state_dir, "archives", f"{cid}-{h}.sqlite3")
+
+
+def load_collsync_state(state_dir):
+    path = os.path.join(state_dir, "state.json")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except OSError as exc:
+        raise SyncError(f"can't read {path} ({exc.__class__.__name__}): is the Docker service's state "
+                        "folder mounted into Stash, and is this the path Stash sees it at?") from None
+    except ValueError:
+        raise SyncError(f"{path} isn't valid JSON") from None
+    if not isinstance(data, dict) or not isinstance(data.get("collections"), dict):
+        raise SyncError(f"{path} doesn't look like Civitai Collection Sync's state.json")
+    return data
+
+
+def read_gdl_archive(path):
+    """The entries of a gallery-dl download archive (SQLite, table `archive`, column `entry`), as
+    (image uuids, model file keys). collsync's entries are "civitai" + file[uuid]: the image's
+    uuid for images and videos, "model-<model>-<version>-<file>" for a Model collection's files.
+    Opened read-only; the Docker service may still be running."""
+    import sqlite3
+    uuids, models = set(), set()
+    if not os.path.isfile(path):
+        return uuids, models
+    uri = "file:" + urllib.parse.quote(os.path.abspath(path)) + "?mode=ro"
+    rows = None
+    for extra in ("", "&immutable=1"):          # immutable: a read-only mount with a journal next to it
+        try:
+            con = sqlite3.connect(uri + extra, uri=True, timeout=10)
+            try:
+                rows = [r[0] for r in con.execute("SELECT entry FROM archive")]
+            finally:
+                con.close()
+            break
+        except sqlite3.Error as exc:
+            err = exc
+    if rows is None:
+        raise SyncError(f"can't read the download archive {os.path.basename(path)} ({err})")
+    for entry in rows:
+        key = str(entry or "")
+        if key.startswith("civitai"):
+            key = key[len("civitai"):]
+        if not key:
+            continue
+        (models if key.startswith("model-") else uuids).add(key)
+    return uuids, models
+
+
+ID_NAME = re.compile(r"^(\d+)(?=[._\- ]|$)")
+
+
+def folder_ids(folder):
+    """{image id: file name} for the media files in a collection's folder whose name starts with a
+    Civitai image id (collsync's default {file[id]}.{extension}, any pattern starting with the id,
+    and whatever extension the file ended up with). .json, .part and hidden files don't count."""
+    out = {}
+    try:
+        with os.scandir(folder) as it:
+            for e in it:
+                name = e.name
+                if name.startswith(".") or name.endswith((".part", ".json", ".tmp")):
+                    continue
+                m = ID_NAME.match(name)
+                if m and e.is_file(follow_symlinks=True):
+                    out.setdefault(m.group(1), name)
+    except OSError:
+        pass
+    return out
+
+
+def overlaps(a, b):
+    return path_is_under(a, b) or path_is_under(b, a)
+
+
+def docker_collections(source, pairs, now=None):
+    """The Docker service's collections with their folders as Stash sees them, and whether each is
+    still being synced there: {"id", "name", "type", "enabled", "target", "folder", "last_run",
+    "active"}. active = on, and running or ran within two of its intervals (+1 h)."""
+    data = load_collsync_state(source)
+    now = time.time() if now is None else now
+    try:
+        interval = float((data.get("settings") or {}).get("interval_hours") or 6) * 3600
+    except (TypeError, ValueError):
+        interval = 6 * 3600
+    out = []
+    for cid, c in sorted(data["collections"].items(), key=lambda kv: (kv[1] or {}).get("added") or 0):
+        if not isinstance(c, dict) or not str(cid).isdigit():
+            continue
+        status = c.get("status") or {}
+        last = max(float(status.get("last_start") or 0), float(status.get("last_end") or 0))
+        enabled = c.get("enabled", True) is not False
+        out.append({
+            "id": str(cid), "name": str(c.get("name") or f"Collection {cid}")[:200],
+            "type": str(c.get("type") or "Image"), "enabled": enabled, "target": str(c.get("target") or ""),
+            "docker_folder": collsync_target_path(c.get("target")),
+            "folder": map_path(collsync_target_path(c.get("target")), pairs),
+            "added": c.get("added") or 0, "status": status, "last_run": last or None,
+            "active": enabled and (bool(status.get("running")) or (bool(last) and now - last < 2 * interval + ACTIVE_GRACE)),
+        })
+    return out
+
+
+def docker_overlap_map(raw_settings, now=None):
+    """{Sourcerer collection id: [Docker collections syncing the same folder]} for every enabled
+    Sourcerer collection, plus an error string when the Docker state can't be read. Empty when no
+    Docker state folder is set (nothing to compare with)."""
+    s = raw_settings or {}
+    source = str(s.get(IMPORT_STATE_SETTING) or "").strip()
+    if not source:
+        return {}, None
+    try:
+        docker = docker_collections(source, parse_path_map(s.get(IMPORT_MAP_SETTING)), now)
+    except SyncError as exc:
+        return {}, str(exc)
+    out = {}
+    for c in parse_collections(s):
+        if not c["enabled"]:
+            continue
+        hits = [{k: d[k] for k in ("id", "name", "folder", "docker_folder", "last_run", "active")}
+                for d in docker if d["enabled"] and d["folder"] and overlaps(d["folder"], c["folder"])]
+        if hits:
+            out[c["id"]] = hits
+    return out, None
+
+
+def overlap_message(hits):
+    names = ", ".join(f"'{h['name']}'" for h in hits)
+    if any(h["active"] for h in hits):
+        return (f"Civitai Collection Sync (Docker) is also syncing this folder ({names}). Turn the collection off "
+                "in its web UI or stop the container, or both will download into it.")
+    return (f"Civitai Collection Sync (Docker) still has {names} switched on for this folder, though it hasn't run "
+            "lately. Turn it off there (or remove it) if the container could start again.")
+
+
+def task_import(stash, raw_settings, plugin_id, state_dir, args, assets_dir, clock=None):
+    """collections_import: take over the Docker service's collections without downloading again.
+
+    args: source (the Docker service's state folder as Stash sees it), map ("/media=/data/civitai",
+    the Docker paths -> Stash paths), dry_run. For each Image/Post collection there: its folder is
+    mapped, checked against the Stash libraries and the disk, its gallery-dl archive is copied (as
+    uuids, checked by the engine next to its own id archive), the image ids in the folder's file
+    names go into the id archive, and it is added to civitai_sync_collections with its on/off state.
+    Model collections stay with the Docker service. Writes assets/civitai_import.json."""
+    s = raw_settings or {}
+    clock = clock or Clock()
+    dry = _flag(args.get("dry_run"))
+    source = str(args.get("source") if args.get("source") not in (None, "") else s.get(IMPORT_STATE_SETTING) or "").strip()
+    map_text = str(args.get("map") if args.get("map") is not None else s.get(IMPORT_MAP_SETTING) or "")
+    if not source:
+        raise SyncError("give the Docker service's state folder (the folder holding state.json and archives/), "
+                        "as Stash sees it")
+    source = norm_folder(source)
+    pairs = parse_path_map(map_text)
+    docker = docker_collections(source, pairs, clock.now())
+    libs = library_paths(stash)
+    current = SyncSettings(s).collections
+    cols = [dict(c) for c in current]
+    by_id = {c["id"]: c for c in cols}
+    store = Store(state_dir)
+    rows, added, merged = [], 0, 0
+    for d in docker:
+        row = {k: d[k] for k in ("id", "name", "type", "enabled", "docker_folder", "folder", "active")}
+        row.update(archive=0, archive_models=0, on_disk=0, action="", note="")
+        rows.append(row)
+        folder = d["folder"]
+        if d["type"] == "Model":
+            row.update(action="kept", note="Model collection (poses, workflows): stays with the Docker service")
+            continue
+        if d["type"] not in SYNCABLE_TYPES:
+            row.update(action="kept", note=f"{d['type']} collections aren't synced by either")
+            continue
+        if not folder:
+            row.update(action="error", note=f"no path mapping covers {d['docker_folder']}; add one like "
+                                            f"{COLLSYNC_MEDIA}=/your/stash/library/path")
+            continue
+        if not any(path_is_under(folder, lib) for lib in libs):
+            row.update(action="error", note=f"{folder} isn't inside a Stash library folder "
+                                            f"({', '.join(libs) or 'none set'}); check the path mapping")
+            continue
+        try:
+            uuids, models = read_gdl_archive(collsync_archive_path(source, d["id"], d["target"]))
+        except SyncError as exc:
+            row.update(action="error", note=str(exc))
+            continue
+        ids = folder_ids(folder)
+        row.update(archive=len(uuids), archive_models=len(models), on_disk=len(ids))
+        if not os.path.isdir(folder):
+            if uuids:
+                row.update(action="error", note=f"{folder} doesn't exist, but the Docker service downloaded "
+                                                f"{len(uuids)} files for it: check the path mapping")
+                continue
+            row["note"] = "folder not created yet; nothing downloaded"
+        existing = by_id.get(d["id"])
+        if existing and norm_folder(existing["folder"]) != norm_folder(folder):
+            row.update(action="skipped", note=f"already synced by Sourcerer into {existing['folder']}; left as it is")
+            continue
+        row["action"] = "merged" if existing else "added"
+        if dry:
+            continue
+        store.uuids_add(d["id"], folder, uuids)
+        have = store.archive_load(d["id"], folder)
+        for iid in sorted(set(ids) - have, key=int):
+            store.archive_add(d["id"], folder, iid)
+        status = d["status"]
+        carry = {k: status.get(k) for k in ("remote_total", "remote_total_at") if status.get(k) is not None}
+        carry["imported_from_docker"] = int(clock.now())
+        if not existing:
+            carry["total_downloaded"] = int(status.get("total_downloaded") or 0)
+        store.cstatus(d["id"], **carry)
+        if existing:
+            merged += 1
+        else:
+            entry = {"id": d["id"], "name": d["name"], "type": d["type"], "folder": folder,
+                     "enabled": d["enabled"], "added": d["added"] or clock.now()}
+            cols.append(entry)
+            by_id[d["id"]] = entry
+            added += 1
+    if not dry:
+        patch = {IMPORT_STATE_SETTING: source, IMPORT_MAP_SETTING: map_text.strip()}
+        if added:
+            patch[COLLECTIONS_SETTING] = json.dumps(cols)
+        save_plugin_settings(stash, plugin_id, patch)
+    active = [r for r in rows if r["action"] in ("added", "merged") and r["enabled"] and r["active"]]
+    report = {"at": int(clock.now()), "dry_run": dry, "source": source, "map": map_text.strip(),
+              "collections": rows, "added": added, "merged": merged,
+              "docker_still_active": [r["id"] for r in active]}
+    os.makedirs(assets_dir, exist_ok=True)
+    write_json_atomic(os.path.join(assets_dir, IMPORT_FILE), report, indent=None)
+    take = [r for r in rows if r["action"] in ("added", "merged")]
+    bad = [r for r in rows if r["action"] == "error"]
+    kept = [r for r in rows if r["action"] == "kept"]
+    files = sum(r["archive"] for r in take)
+    disk = sum(r["on_disk"] for r in take)
+    msg = (f"{'Would take over' if dry else 'Took over'} {len(take)} collection{'s' * (len(take) != 1)} "
+           f"({files} downloads from the archives, {disk} files recognised on disk)")
+    if kept:
+        msg += f"; {len(kept)} left to the Docker service"
+    if bad:
+        msg += f"; {len(bad)} with problems: " + "; ".join(f"{r['name']}: {r['note']}" for r in bad)
+    if active:
+        msg += ("; the Docker service is still syncing " + ", ".join(r["name"] for r in active)
+                + ": turn those off there or stop the container before Sourcerer syncs")
+    return msg
+
+
 # ---------------------------------------------------------------- the view the UI reads
 
 def write_view(store, s, assets_dir, now):
@@ -1601,6 +1932,7 @@ def write_view(store, s, assets_dir, now):
     left, backoff and last result, plus the loop and the round. No secrets."""
     st = store.load()
     rnd = st.get("round")
+    docker, docker_error = docker_overlap_map(s.raw, now)
     out = []
     for c in s.collections:
         cs = st["collections"].get(c["id"]) or {}
@@ -1621,6 +1953,9 @@ def write_view(store, s, assets_dir, now):
             "last_downloaded": cs.get("last_downloaded"), "last_skipped": cs.get("last_skipped"),
             "last_metadata": cs.get("last_metadata"), "last_failed": cs.get("last_failed"),
             "round_progress": {k: prog.get(k) for k in ("position", "downloaded", "skipped")} if prog else None,
+            "imported_from_docker": cs.get("imported_from_docker"),
+            "docker_overlap": {"active": any(h["active"] for h in docker[c["id"]]), "collections": docker[c["id"]],
+                               "message": overlap_message(docker[c["id"]])} if c["id"] in docker else None,
         })
     loop = st.get("loop") or {}
     hb = loop.get("heartbeat") or 0
@@ -1635,6 +1970,8 @@ def write_view(store, s, assets_dir, now):
                      "pause_between": s.pause_between, "nsfw": s.nsfw == 31, "workflows": s.workflows,
                      "scan": s.scan},
         "collections": out,
+        "docker": {"source": str(s.raw.get(IMPORT_STATE_SETTING) or "").strip() or None, "error": docker_error,
+                   "overlaps": len(docker)},
     }
     os.makedirs(assets_dir, exist_ok=True)
     write_json_atomic(os.path.join(assets_dir, VIEW_FILE), json.loads(redact(json.dumps(view), s.key)), indent=None)

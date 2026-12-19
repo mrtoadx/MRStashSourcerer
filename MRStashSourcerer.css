@@ -487,3 +487,12 @@
   .src-confirm-overlay { padding: 10px; }
   .src-picker-tree { height: 50vh; }
 }
+
+/* Moving over from Civitai Collection Sync (Docker) */
+.src-import-toggle { margin-top: 10px; display: block; }
+.src-import { display: flex; flex-direction: column; gap: 8px; }
+.src-import .src-opt { display: flex; flex-direction: column; gap: 3px; }
+.src-import-report { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
+.src-import-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 0; border-top: 1px solid rgba(255, 255, 255, 0.05); }
+.src-import-row code { word-break: break-all; }
+.src-coverlap { font-weight: 600; }

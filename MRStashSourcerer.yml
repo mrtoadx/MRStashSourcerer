@@ -6,7 +6,7 @@ description: >
   tags) with a preview before anything is written. Folder Tags tags everything under a library
   folder and can keep tagging new files added there. Collections sets up and watches the Civitai
   collection sync (API key, collections, folders, progress, pacing). Open it with the wand button in the navbar.
-version: 2.2.0
+version: 2.3.0
 exec:
   - python3
   - "{pluginDir}/MRStashSourcerer.py"
@@ -60,6 +60,14 @@ tasks:
     description: Used by the Sourcerer UI, which passes collection. Forgets what was downloaded so the next run looks at every item again.
     defaultArgs:
       mode: collections_recheck
+  - name: Import from Civitai Collection Sync
+    description: >
+      Takes over the Docker service's Image and Post collections without downloading again: reads
+      its state.json and download archives from civitai_sync_import_state, maps its folders with
+      civitai_sync_import_map, recognises files already on disk by their Civitai id. Use the
+      Collections tab to preview it first.
+    defaultArgs:
+      mode: collections_import
 hooks:
   - name: Tag and fill new files
     description: Adds the tags of matching Folder Tags rules to new scenes, images and galleries, fills new scenes from their Civitai sidecar, and restarts the Civitai sync if it should be running but stopped.
@@ -179,4 +187,12 @@ settings:
   civitai_sync_state_dir:
     displayName: "Civitai sync: state folder"
     description: "Default: the plugin's assets/ folder. Set a folder outside the plugin to keep the sync state when the plugin is reinstalled."
+    type: STRING
+  civitai_sync_import_state:
+    displayName: "Civitai sync: Civitai Collection Sync state folder"
+    description: "The Docker service's /state volume as Stash sees it (holds state.json and archives/). Used to import from it and to warn when both sync the same folder. Empty = no check."
+    type: STRING
+  civitai_sync_import_map:
+    displayName: "Civitai sync: path mapping from the Docker service"
+    description: "Docker path=Stash path, e.g. /media=/data/civitai (several separated by ;). Empty = the same paths."
     type: STRING

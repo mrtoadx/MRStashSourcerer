@@ -57,6 +57,21 @@ const taskEffects = {
   },
   'Stop Civitai sync': () => { assets['civitai_sync.json'].loop = { wanted: false, state: 'stopped', heartbeat: Math.floor(Date.now() / 1000) }; return 'Civitai sync stopped'; },
   'Re-check Civitai collection': (args) => `collection ${args.collection}: forgot 1 download archive`,
+  'Import from Civitai Collection Sync': (args) => {
+    const dry = args.dry_run === 'true';
+    assets['civitai_import.json'] = { at: Math.floor(Date.now() / 1000), dry_run: dry, source: args.source, map: args.map, collections: [
+      { id: '700', name: 'Docker faves', type: 'Image', enabled: true, active: true, docker_folder: '/media/faves', folder: '/data/civitai/faves',
+        archive: 1200, on_disk: 1180, action: 'added', note: '' },
+      { id: '200', name: 'Poses', type: 'Model', enabled: true, active: true, docker_folder: '/media/poses', folder: '/data/civitai/poses',
+        archive: 0, on_disk: 0, action: 'kept', note: 'Model collection (poses, workflows): stays with the Docker service' }] };
+    if (!dry) {
+      const cols = JSON.parse(settings.MRStashSourcerer.civitai_sync_collections || '[]');
+      cols.push({ id: '700', name: 'Docker faves', type: 'Image', folder: '/data/civitai/faves', enabled: true, added: 3 });
+      settings.MRStashSourcerer = { ...settings.MRStashSourcerer, civitai_sync_collections: JSON.stringify(cols),
+        civitai_sync_import_state: args.source, civitai_sync_import_map: args.map };
+    }
+    return `${dry ? 'Would take over' : 'Took over'} 1 collection (1200 downloads from the archives, 1180 files recognised on disk); 1 left to the Docker service`;
+  },
 };
 const report = (ids) => ({ generated_at: Math.floor(Date.now() / 1000), counts: { unchanged: 4, no_sidecar: 9, failed: 0 },
   pending: ids.map(id => ({ scene_id: id, path: `/data/civitai/${id}.mp4`, title: '', civitai_url: `https://civitai.com/images/${id}`,
@@ -425,6 +440,34 @@ const byText = (sel, re) => [...d.querySelectorAll(sel)].find(e => re.test(e.tex
     !('civitai_sync_interval_hours' in ps) && ps.civitai_api_key === KEY && ps.civitai_sync_collections, 'pacing saved, blanks left to defaults, the rest kept');
   ok(card('300').querySelector('.src-limit-input').placeholder === '100', 'card limit placeholder follows the global cap');
   ok(!leaks(), 'the API key never appears on the page');
+
+  // Moving over from the Docker service: preview (dry run), then import; overlap warning on the card.
+  click(d.querySelector('.src-import-toggle'));
+  ok(await until(() => d.querySelector('.src-import-source')), 'import panel opens');
+  setInput(d.querySelector('.src-import-source'), '/collsync/state');
+  setInput(d.querySelector('.src-import-map'), '/media=/data/civitai');
+  let nI = tasks.length;
+  click(d.querySelector('.src-import-preview'));
+  ok(await until(() => tasks.length > nI) && tasks[nI].task_name === 'Import from Civitai Collection Sync', 'Preview runs the import task');
+  const iargs = Object.fromEntries(tasks[nI].args.map(a => [a.key, a.value.str]));
+  ok(iargs.dry_run === 'true' && iargs.source === '/collsync/state' && iargs.map === '/media=/data/civitai', 'preview is a dry run with the source and mapping');
+  ok(await until(() => d.querySelectorAll('.src-import-row').length === 2), 'preview lists what would happen per collection');
+  ok(/will be added/.test(d.querySelector('.src-import-added').textContent) && /1,180 files recognised on disk/.test(d.querySelector('.src-import-added').textContent)
+    && /Still syncing in the Docker service/.test(d.querySelector('.src-import-added').textContent), 'preview row: counts and the still-active warning');
+  ok(/stays in Docker/.test(d.querySelector('.src-import-kept').textContent), 'Model collections stay with the Docker service');
+  ok(!d.querySelector('.src-ccard[data-id="700"]'), 'a preview adds nothing');
+  nI = tasks.length;
+  click(d.querySelector('.src-import-run'));
+  ok(await until(() => d.querySelector('.src-confirm')), 'Import asks first');
+  click(d.querySelector('.src-confirm-ok'));
+  ok(await until(() => tasks.length > nI) && tasks[nI].args.some(a => a.key === 'dry_run' && a.value.str === 'false'), 'Import runs for real');
+  ok(await until(() => card('700')), 'the imported collection shows up as a card');
+  assets['civitai_sync.json'] = { ...assets['civitai_sync.json'], collections: [...assets['civitai_sync.json'].collections,
+    { id: '700', folder: '/data/civitai/faves', total: 1300, on_disk: 1180, docker_overlap: { active: true, collections: [],
+      message: 'Civitai Collection Sync (Docker) is also syncing this folder (\'Docker faves\'). Turn the collection off in its web UI or stop the container, or both will download into it.' } }] };
+  click(byText('.src-cs-status .src-btn', /Refresh/));
+  ok(await until(() => card('700').querySelector('.src-coverlap')) && /also syncing this folder/.test(card('700').textContent), 'overlap warning on the card');
+  click(d.querySelector('.src-import-toggle'));
 
   // Switching back keeps the Civitai tab's state; Esc closes.
   click(byText('.src-tab-btn', /Civitai Info/));
