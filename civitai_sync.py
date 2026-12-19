@@ -211,8 +211,19 @@ def parse_collections(settings):
         out.append({"id": cid, "name": str(c.get("name") or f"Collection {cid}")[:200],
                     "type": str(c.get("type") or "Image"), "folder": folder,
                     "enabled": c.get("enabled", True) is not False and _flag(c.get("enabled", True)),
-                    "added": c.get("added") or 0})
+                    "added": c.get("added") or 0, "max_files": parse_limit(c.get("max_files"))})
     return out
+
+
+def parse_limit(value):
+    """A collection's own max new files per round: None (use civitai_sync_max_files), 0 = no cap."""
+    if value is None or value == "" or isinstance(value, bool):
+        return None
+    try:
+        n = int(float(value))
+    except (TypeError, ValueError):
+        return None
+    return n if n >= 0 else None
 
 
 def collection_id(text):
@@ -1370,7 +1381,7 @@ class Syncer:
             if os.path.exists(path):
                 self._backfill(path, kw, ctx)
             return
-        cap = self.s.max_files
+        cap = c["max_files"] if c.get("max_files") is not None else self.s.max_files
         if cap and self.prog["downloaded"] >= cap:
             raise Capped()
         self.status("running", f"{c['name']}: waiting before {name}", self._round_pct())
@@ -1598,6 +1609,7 @@ def write_view(store, s, assets_dir, now):
         prog = (rnd or {}).get("progress", {}).get(c["id"]) if rnd else None
         out.append({
             "id": c["id"], "name": c["name"], "type": c["type"], "folder": c["folder"], "enabled": c["enabled"],
+            "max_files": c.get("max_files"),
             "url": f"{SITE}/collections/{c['id']}",
             "total": total, "on_disk": on_disk, "left": max(total - on_disk, 0) if isinstance(total, int) else None,
             "total_downloaded": cs.get("total_downloaded") or 0,
@@ -1677,16 +1689,20 @@ def task_add(stash, raw_settings, plugin_id, args, clock=None, opener=None):
     if not any(path_is_under(folder, lib) for lib in libs):
         raise SyncError(f"{folder} isn't inside a Stash library folder ({', '.join(libs) or 'none set'})")
     enabled = args.get("enabled")
+    limit = args.get("max_files")
     cols = [dict(c) for c in s.collections]
     now = (clock or Clock()).now()
     for c in cols:
         if c["id"] == cid:
             c.update(name=info["name"], type=info["type"], folder=folder,
                      enabled=c["enabled"] if enabled in (None, "") else _flag(enabled))
+            if limit is not None:
+                c["max_files"] = parse_limit(limit)
             break
     else:
         cols.append({"id": cid, "name": info["name"], "type": info["type"], "folder": folder,
-                     "enabled": True if enabled in (None, "") else _flag(enabled), "added": now})
+                     "enabled": True if enabled in (None, "") else _flag(enabled), "added": now,
+                     "max_files": parse_limit(limit)})
     save_plugin_settings(stash, plugin_id, {COLLECTIONS_SETTING: json.dumps(cols)})
     return f"'{info['name']}' syncs into {folder}"
 

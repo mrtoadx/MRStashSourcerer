@@ -4,8 +4,9 @@ description: >
   their files came from. Civitai Info reads the .json sidecars Civitai
   Collection Sync writes next to each file (title, details, date, code, URLs, creator studio,
   tags) with a preview before anything is written. Folder Tags tags everything under a library
-  folder and can keep tagging new files added there. Open it with the wand button in the navbar.
-version: 2.1.0
+  folder and can keep tagging new files added there. Collections sets up and watches the Civitai
+  collection sync (API key, collections, folders, progress, pacing). Open it with the wand button in the navbar.
+version: 2.2.0
 exec:
   - python3
   - "{pluginDir}/MRStashSourcerer.py"
@@ -48,7 +49,7 @@ tasks:
     defaultArgs:
       mode: collections_status
   - name: Add Civitai collection
-    description: Used by the Sourcerer UI, which passes collection (id or link) and folder.
+    description: Used by the Sourcerer UI, which passes collection (id or link), folder and optionally max_files.
     defaultArgs:
       mode: collections_add
   - name: Remove Civitai collection
@@ -121,9 +122,9 @@ settings:
   civitai_sync_collections:
     displayName: "Civitai sync: collections (JSON)"
     description: >
-      Managed by the Add/Remove Civitai collection tasks:
-      [{"id": "123456", "name": "Faves", "type": "Image", "folder": "/data/civitai/faves", "enabled": true}].
-      Each folder must be inside a Stash library folder.
+      Managed from the Collections tab of the Sourcerer modal (or the Add/Remove Civitai collection tasks):
+      [{"id": "123456", "name": "Faves", "type": "Image", "folder": "/data/civitai/faves", "enabled": true, "max_files": 50}].
+      Each folder must be inside a Stash library folder. max_files (optional) overrides the global max per round.
     type: STRING
   civitai_sync_root:
     displayName: "Civitai sync: default folder"

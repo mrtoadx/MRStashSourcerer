@@ -441,6 +441,21 @@ class TestSync(Base):
         self.once(stash, civ)
         self.assertEqual(len([f for f in os.listdir(folder) if f.endswith(".png")]), 4)
 
+    def test_a_collections_own_limit_overrides_the_global_one(self):
+        civ = FakeCivitai({"100": {"name": "Faves", "type": "Image", "items": [image(i) for i in range(1, 6)]},
+                           "200": {"name": "Other", "type": "Image", "items": [image(i) for i in range(11, 16)]}})
+        stash = FakeStash([self.lib], self.settings([self.col(max_files=1), self.col("200", "Other", "other", max_files=0)],
+                                                    civitai_sync_max_files=3))
+        self.once(stash, civ)
+        count = lambda d: len([f for f in os.listdir(os.path.join(self.lib, d)) if f.endswith(".png")])
+        self.assertEqual((count("faves"), count("other")), (1, 5))     # 1 = its own cap, 0 = no cap
+        self.assertEqual(self.state()["collections"]["100"]["last_result"], "capped")
+        view = json.load(open(os.path.join(self.assets, CS.VIEW_FILE)))
+        self.assertEqual([c["max_files"] for c in view["collections"]], [1, 0])
+        self.assertEqual([c["max_files"] for c in CS.parse_collections(
+            {"civitai_sync_collections": json.dumps([self.col(max_files=""), self.col("2", max_files="-1"),
+                                                     self.col("3", max_files="7")])})], [None, None, 7])
+
     def test_bandwidth_cap(self):
         civ, stash = self.setup_one(1, civitai_sync_rate="1k", civitai_sync_file_sleep="0", civitai_sync_api_sleep="0")
         size = len(civ.bytes_for(1))
@@ -690,6 +705,10 @@ class TestTasksAndSecrets(Base):
         with self.assertRaises(CS.SyncError):
             CS.task_add(stash, stash.settings, S.PLUGIN_ID, {"collection": "200", "folder": self.lib + "/p"},
                         clock=self.clock, opener=civ)
+        CS.task_add(stash, stash.settings, S.PLUGIN_ID, {"collection": "100", "max_files": "25"},
+                    clock=self.clock, opener=civ)
+        cols = json.loads(stash.settings["civitai_sync_collections"])
+        self.assertEqual((cols[0]["folder"], cols[0]["max_files"]), (self.lib + "/faves", 25))
         CS.task_remove(stash, stash.settings, S.PLUGIN_ID, {"collection": "100"})
         self.assertEqual(json.loads(stash.settings["civitai_sync_collections"]), [])
 
