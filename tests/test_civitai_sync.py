@@ -372,10 +372,22 @@ class TestSync(Base):
         st = self.state()["collections"]["100"]
         self.assertEqual((st["last_result"], st["remote_total"], st["on_disk"], st["last_downloaded"]), ("ok", 3, 3, 3))
         view = load(os.path.join(self.assets, CS.VIEW_FILE))
-        self.assertEqual({k: view["collections"][0][k] for k in ("total", "on_disk", "left", "backing_off")},
-                         {"total": 3, "on_disk": 3, "left": 0, "backing_off": False})
+        self.assertEqual({k: view["collections"][0][k] for k in ("total", "on_disk", "left", "with_metadata", "backing_off")},
+                         {"total": 3, "on_disk": 3, "left": 0, "with_metadata": 3, "backing_off": False})
         status = load(os.path.join(self.assets, CS.STATUS_FILE))
         self.assertEqual((status["status"], status["run_id"]), ("done", "run-1"))
+
+    def test_folder_counts_media_and_the_ones_with_a_sidecar(self):
+        folder = os.path.join(self.lib, "counts")
+        os.makedirs(folder)
+        for name in ("1.png", "1.json", "2.mp4", "3.webp", "3.json", "3.workflow.json", "4.png.part", ".hidden",
+                     "5.json"):
+            with open(os.path.join(folder, name), "w") as fh:
+                fh.write("x")
+        os.makedirs(os.path.join(folder, "sub"))
+        self.assertEqual(CS.folder_counts(folder), (3, 2))
+        self.assertEqual(CS.count_files(folder), 3)
+        self.assertEqual(CS.folder_counts(os.path.join(self.lib, "missing")), (0, 0))
 
     def test_second_run_fetches_only_what_is_new(self):
         civ, stash = self.setup_one(2)
