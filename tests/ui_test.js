@@ -80,9 +80,21 @@ const report = (ids) => ({ generated_at: Math.floor(Date.now() / 1000), counts: 
     links: { creator: { username: 'alice', url: 'https://civitai.com/user/alice', studio_id: '5', performer_id: null },
       tags: [{ name: 'sky', id: '21' }, { name: 'brand new', id: null }, ...Array.from({ length: 13 }, (_, i) => ({ name: `t${i}`, id: String(30 + i) }))] } })) });
 
+const browsed = [];
 function gql(query, v) {
   if (query.includes('configuration { plugins }')) return { configuration: { plugins: JSON.parse(JSON.stringify(settings)) } };
   if (query.includes('jobQueue')) return { jobQueue: JSON.parse(JSON.stringify(jobs)) };
+  if (query.includes('runPluginOperation')) {          // mode browse: the Move over file browser
+    browsed.push(v.args.path);
+    const dirs = { '': ['/', ['collsync', 'data'], []], '/collsync': ['/', ['state'], []],
+      '/collsync/state': ['/collsync', ['archives'], [{ name: 'state.json', size: 2048 }]] };
+    const at = v.args.path || '';
+    const [parent, ds, fs_] = dirs[at] || [];
+    if (!ds) return { runPluginOperation: { error: `${at} isn't a folder Stash can see` } };
+    return { runPluginOperation: { path: at || '/', parent: at ? parent : null, dirs: ds, files: fs_, truncated: false,
+      state: at === '/collsync/state' ? { collections: [{ id: '700', name: 'Docker faves', type: 'Image', enabled: true, target: 'faves' }],
+        archives: 1, map: '/media=/data/civitai' } : null } };
+  }
   if (query.includes('runPluginTask')) {
     tasks.push(v);
     const id = String(++jobSeq);
@@ -476,11 +488,24 @@ const byText = (sel, re) => [...d.querySelectorAll(sel)].find(e => re.test(e.tex
   // Moving over from the Docker service: preview (dry run), then import; overlap warning on the card.
   click(d.querySelector('.src-import-toggle'));
   ok(await until(() => d.querySelector('.src-import-source')), 'import panel opens');
-  setInput(d.querySelector('.src-import-source'), '/collsync/state');
-  setInput(d.querySelector('.src-import-map'), '/media=/data/civitai');
+  // The state folder is picked in a file browser (files shown), not typed; picking it previews at once.
   let nI = tasks.length;
-  click(d.querySelector('.src-import-preview'));
-  ok(await until(() => tasks.length > nI) && tasks[nI].task_name === 'Import from Civitai Collection Sync', 'Preview runs the import task');
+  click(d.querySelector('.src-import-browse'));
+  ok(await until(() => d.querySelector('.src-fb .src-fb-dir')), 'file browser opens on the filesystem Stash sees');
+  ok(d.querySelector('.src-fb .src-picker-ok').disabled, 'a folder without state.json can\'t be chosen');
+  click(byText('.src-fb .src-fb-dir', /collsync/));
+  ok(await until(() => byText('.src-fb .src-fb-dir', /state/)), 'opens a folder');
+  click(byText('.src-fb .src-fb-dir', /state/));
+  ok(await until(() => d.querySelector('.src-fb .src-fb-hit')) && /state\.json/.test(d.querySelector('.src-fb .src-fb-hit').textContent)
+    && /2\.0 KB/.test(d.querySelector('.src-fb .src-fb-hit').textContent), 'files are listed, state.json highlighted');
+  ok(/1 collection, 1 download archive/.test(d.querySelector('.src-fb-verdict').textContent) && /Docker faves/.test(d.querySelector('.src-fb-verdict').textContent),
+    'says what the state folder holds');
+  ok(byText('.src-fb .src-fb-crumb', /collsync/), 'breadcrumbs');
+  ok(!d.querySelector('.src-fb .src-picker-ok').disabled, 'the state folder can be chosen');
+  click(d.querySelector('.src-fb .src-picker-ok'));
+  ok(await until(() => !d.querySelector('.src-fb')) && /\/collsync\/state/.test(d.querySelector('.src-import-source').textContent), 'chosen folder shown');
+  ok(d.querySelector('.src-import-map').value === '/media=/data/civitai', 'the guessed mapping is filled in');
+  ok(await until(() => tasks.length > nI) && tasks[nI].task_name === 'Import from Civitai Collection Sync', 'choosing it runs the preview');
   const iargs = Object.fromEntries(tasks[nI].args.map(a => [a.key, a.value.str]));
   ok(iargs.dry_run === 'true' && iargs.source === '/collsync/state' && iargs.map === '/media=/data/civitai', 'preview is a dry run with the source and mapping');
   ok(await until(() => d.querySelectorAll('.src-import-row').length === 2), 'preview lists what would happen per collection');

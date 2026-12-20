@@ -334,3 +334,58 @@ class TestOverlapWarning(TakeoverBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestBrowse(TakeoverBase):
+    """mode browse: the Move over panel's file browser (no typing the state folder's path)."""
+
+    def test_lists_folders_and_files(self):
+        os.makedirs(os.path.join(self.root, "b", "sub"))
+        with open(os.path.join(self.root, "b", "notes.txt"), "w") as fh:
+            fh.write("hi")
+        d = CS.browse_dir(os.path.join(self.root, "b") + "/")
+        self.assertEqual(d["path"], os.path.join(self.root, "b"))
+        self.assertEqual(d["parent"], self.root)
+        self.assertEqual(d["dirs"], ["sub"])
+        self.assertEqual(d["files"], [{"name": "notes.txt", "size": 2}])
+        self.assertIsNone(d["state"])
+        self.assertIsNone(CS.browse_dir("/")["parent"])
+
+    def test_recognises_the_state_folder_and_guesses_the_mapping(self):
+        self.docker_collection(1, "Faves", "civitai/faves", files=["10.mp4"])
+        self.docker_collection(2, "Poses", "poses", ctype="Model", archive=None)
+        self.write_docker_state()
+        # the media folder sits two levels below the library: /library/civitai, holding civitai/faves
+        d = CS.browse_dir(self.docker_state, [self.lib])
+        self.assertEqual([c["name"] for c in d["state"]["collections"]], ["Faves", "Poses"])
+        self.assertEqual(d["state"]["archives"], 1)
+        self.assertEqual(d["state"]["map"], f"/media={self.media}")
+
+    def test_no_guess_when_nothing_matches(self):
+        self.docker_collection(1, "Faves", "elsewhere")
+        self.write_docker_state()
+        self.assertIsNone(CS.browse_dir(self.docker_state, [self.lib])["state"]["map"])
+
+    def test_bad_state_json_is_reported_not_raised(self):
+        os.makedirs(self.docker_state)
+        with open(os.path.join(self.docker_state, "state.json"), "w") as fh:
+            fh.write("{nope")
+        self.assertIn("isn't valid JSON", CS.browse_dir(self.docker_state)["state"]["error"])
+
+    def test_missing_folder(self):
+        with self.assertRaises(CS.SyncError):
+            CS.browse_dir(os.path.join(self.root, "gone"))
+
+    def test_plugin_operation(self):
+        os.makedirs(os.path.join(self.lib, "x"))
+        stash = FakeStash([self.lib], {})
+        orig = S.stash_from_connection
+        S.stash_from_connection = lambda conn: stash
+        try:
+            out = S.plugin_main({"args": {"mode": "browse"}})          # no path: the first library folder
+            bad = S.plugin_main({"args": {"mode": "browse", "path": os.path.join(self.root, "gone")}})
+        finally:
+            S.stash_from_connection = orig
+        self.assertEqual(out["output"]["path"], self.lib)
+        self.assertIn("x", out["output"]["dirs"])
+        self.assertIn("isn't a folder", bad["error"])
