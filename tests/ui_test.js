@@ -513,6 +513,8 @@ const byText = (sel, re) => [...d.querySelectorAll(sel)].find(e => re.test(e.tex
     && /Still syncing in the Docker service/.test(d.querySelector('.src-import-added').textContent), 'preview row: counts and the still-active warning');
   ok(/stays in Docker/.test(d.querySelector('.src-import-kept').textContent), 'Model collections stay with the Docker service');
   ok(!d.querySelector('.src-ccard[data-id="700"]'), 'a preview adds nothing');
+  ok(/Preview only: nothing is set up yet\. Import to take over 1 collection/.test(d.querySelector('.src-import-pending').textContent)
+    && /Import 1/.test(d.querySelector('.src-import-run-inline').textContent), 'a preview says nothing is set up yet, with Import next to it');
   nI = tasks.length;
   click(d.querySelector('.src-import-run'));
   ok(await until(() => d.querySelector('.src-confirm')), 'Import asks first');
