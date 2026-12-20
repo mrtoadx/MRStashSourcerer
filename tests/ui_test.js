@@ -472,6 +472,17 @@ const byText = (sel, re) => [...d.querySelectorAll(sel)].find(e => re.test(e.tex
   // Switching back keeps the Civitai tab's state; Esc closes.
   click(byText('.src-tab-btn', /Civitai Info/));
   ok(d.querySelectorAll('.src-row-applied').length === 2, 'Civitai tab state survives a tab switch');
+  // Task #567: Look up on Civitai runs the look-up task over the library and reports its message.
+  const nLook = tasks.length;
+  click(byText('.src-btn', /Look up on Civitai/));
+  ok(await until(() => tasks.length === nLook + 1), 'Look up on Civitai starts a plugin task');
+  const lt = tasks[nLook];
+  const lookRun = lt.args.find(a => a.key === 'run_id').value.str;
+  ok(lt.task_name === 'Look up Civitai metadata' && lt.args.find(a => a.key === 'scene_ids').value.str === 'all' && lookRun,
+     'look-up task gets scene_ids=all and a run id');
+  assets['civitai_status.json'] = { status: 'done', run_id: lookRun, progress: 100, message: 'Wrote 2 sidecars and filled 2 scenes.' };
+  ok(await until(() => /Wrote 2 sidecars.*Preview again/.test((d.querySelector('.src-success-bar') || {}).textContent || '')),
+     'look-up message shown');
   click(byText('.src-tab-btn', /Collections/));
   ok(d.querySelector('.src-pacing') && d.querySelectorAll('.src-found-row').length === 4, 'Collections tab state survives a tab switch');
   ok(nativeDialogs === 0, 'still no native dialogs');
