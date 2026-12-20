@@ -101,6 +101,9 @@ function gql(query, v) {
   if (query.includes('count')) return { findScenes: { count: 3 }, findImages: { count: 2 }, findGalleries: { count: 0 } };
   throw new Error('unexpected query ' + query.slice(0, 60));
 }
+// Task #589: what the asset polls look like (address, cache mode, overlap).
+const assetFetches = [];
+let statusDelay = 0, statusInFlight = 0, maxStatusInFlight = 0;
 w.fetch = async (url, opts) => {
   const u = new URL(url, 'http://stash.test');
   if (u.pathname === '/graphql') {
@@ -110,6 +113,11 @@ w.fetch = async (url, opts) => {
     return { ok: true, json: async () => ({ data, errors }) };
   }
   const m = u.pathname.match(/^\/plugin\/MRStashSourcerer\/assets\/(.+)$/);
+  if (m) assetFetches.push({ url: String(url), cache: opts && opts.cache, file: m[1] });
+  if (m && m[1] === 'civitai_status.json') {
+    statusInFlight++; maxStatusInFlight = Math.max(maxStatusInFlight, statusInFlight);
+    try { await sleep(statusDelay); } finally { statusInFlight--; }
+  }
   if (m && assets[m[1]]) return { ok: true, json: async () => JSON.parse(JSON.stringify(assets[m[1]])) };
   return { ok: false, json: async () => null };
 };
@@ -121,6 +129,13 @@ for (const f of [path.join(reactDir, 'umd/react.development.js'), path.join(reac
   w.eval(fs.readFileSync(f, 'utf8'));
 }
 const events = {};
+// Counts how often a Civitai Info row is drawn (task #589: polls must not redraw every row).
+let rowRenders = 0;
+const origCe = w.React.createElement;
+w.React.createElement = function (type, props) {
+  if (type === 'div' && props && typeof props.className === 'string' && /^src-row /.test(props.className)) rowRenders++;
+  return origCe.apply(this, arguments);
+};
 w.PluginApi = { React: w.React, ReactDOM: w.ReactDOM, Event: { addEventListener: (n, f) => { events[n] = f; } } };
 w.eval(fs.readFileSync(path.join(__dirname, '..', 'MRStashSourcerer.js'), 'utf8'));
 
@@ -488,6 +503,60 @@ const byText = (sel, re) => [...d.querySelectorAll(sel)].find(e => re.test(e.tex
   ok(nativeDialogs === 0, 'still no native dialogs');
   d.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape' }));
   ok(await until(() => !d.querySelector('.src-modal')), 'Esc closes the modal');
+
+  // ---- Task #589: the Civitai Info list stays light however long it is open.
+  ok(assetFetches.length > 0 && assetFetches.every(f => !/[?&]t=/.test(f.url) && f.cache === 'no-store'),
+     'asset polls use one address with cache: no-store (no new cached response per poll)');
+  const many = Array.from({ length: 450 }, (_, i) => String(1000 + i));
+  assets['civitai_report.json'] = report(many);
+  click(d.getElementById('src-nav-btn'));
+  ok(await until(() => d.querySelectorAll('.src-row').length === 200), 'a long report draws its first 200 rows');
+  ok(/Showing 200 of 450/.test(d.querySelector('.src-more').textContent) && /Apply 450 selected/.test(d.querySelector('.src-footer').textContent),
+     'the rest are counted, and still selected');
+  click(d.querySelector('.src-more-btn'));
+  ok(await until(() => d.querySelectorAll('.src-row').length === 400), 'Show more draws the next 200');
+  click(d.querySelector('.src-more-btn'));
+  ok(await until(() => d.querySelectorAll('.src-row').length === 450) && !d.querySelector('.src-more'), 'all rows drawn, no Show more left');
+  const search = d.querySelector('.src-search');
+  const inSetter = Object.getOwnPropertyDescriptor(w.HTMLInputElement.prototype, 'value').set;
+  inSetter.call(search, '/data/civitai/1'); search.dispatchEvent(new w.Event('input', { bubbles: true }));
+  ok(await until(() => d.querySelectorAll('.src-row').length === 200), 'a new filter starts again at 200 rows');
+  inSetter.call(search, ''); search.dispatchEvent(new w.Event('input', { bubbles: true }));
+  ok(await until(() => d.querySelectorAll('.src-row').length === 200), 'clearing the filter: 200 rows again');
+
+  // Toggling one row's checkbox redraws that row only.
+  let r0 = rowRenders;
+  click(d.querySelectorAll('.src-row-check')[5]);
+  ok(await until(() => /Apply 449 selected/.test(d.querySelector('.src-footer').textContent)), 'one row deselected');
+  ok(rowRenders - r0 === 1, `toggling a row redraws just that row (${rowRenders - r0})`);
+
+  // A running task: polls never overlap, and an unchanged status redraws no rows.
+  statusDelay = 1500; maxStatusInFlight = 0;
+  let nA = tasks.length;
+  click(d.querySelectorAll('.src-row .src-btn')[0]);
+  ok(await until(() => tasks.length === nA + 1) && tasks[nA].task_name === 'Apply Civitai Info', 'Apply one starts the task');
+  const runA = tasks[nA].args.find(a => a.key === 'run_id').value.str;
+  assets['civitai_status.json'] = { status: 'running', run_id: runA, progress: 40, message: 'Applying 1 scene…' };
+  ok(await until(() => /Applying 1 scene/.test((d.querySelector('.src-progress-msg') || {}).textContent || ''), 4000), 'progress shown');
+  r0 = rowRenders;
+  await sleep(3500);
+  ok(maxStatusInFlight === 1, `status polls never overlap on a slow server (max in flight ${maxStatusInFlight})`);
+  ok(rowRenders === r0, `an unchanged status redraws no rows (${rowRenders - r0} row renders)`);
+  statusDelay = 0;
+  assets['civitai_status.json'] = { status: 'done', run_id: runA, progress: 100, message: 'Updated 1 scene.', failed: [] };
+  ok(await until(() => d.querySelectorAll('.src-row-applied').length === 1, 4000), 'the run finishes and its row is marked');
+
+  // Closing the modal mid-run stops the status poll.
+  nA = tasks.length;
+  click(d.querySelectorAll('.src-row .src-btn')[1]);
+  ok(await until(() => tasks.length === nA + 1), 'another Apply starts');
+  await sleep(800);
+  w.MRStashSourcerer.close();
+  ok(!d.querySelector('.src-modal'), 'modal closed mid-run');
+  await sleep(100);
+  const polls = assetFetches.length;
+  await sleep(2000);
+  ok(assetFetches.length === polls, `no polling after the modal closed (${assetFetches.length - polls} more fetches)`);
 
   console.log(failures ? `${failures} FAILED` : 'all passed');
   process.exit(failures ? 1 : 0);

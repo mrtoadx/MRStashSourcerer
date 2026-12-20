@@ -221,6 +221,7 @@
 }
 .src-row-selected { border-color: rgba(79, 195, 247, 0.3); }
 .src-row-applied { opacity: 0.55; }
+.src-more { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 12px 0 16px; }
 .src-row-check { margin-top: 4px; }
 .src-row-main { flex: 1; min-width: 0; }
 .src-row-head { display: flex; align-items: baseline; gap: 10px; }
