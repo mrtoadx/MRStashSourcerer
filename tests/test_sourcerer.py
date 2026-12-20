@@ -155,6 +155,35 @@ class ApplierTest(unittest.TestCase):
                                 {"id": "3", "name": "golden hour"}])
         self.assertIsNone(a.apply(done, sidecar()))
 
+    def test_links_for_new_tabs(self):
+        # Task #591: the creator and every sidecar tag, with Stash ids where they exist already.
+        st = FakeStash(tags={"sky": "1"})
+        a = S.Applier(st, S.Options(dry_run=True), Quiet())
+        links = a.apply(self.scene(), sidecar())["links"]
+        self.assertEqual(links["creator"], {"username": "alice", "url": "https://civitai.com/user/alice",
+                                            "studio_id": None, "performer_id": None})   # studio is only planned
+        self.assertEqual(links["tags"], [{"name": "golden hour", "id": None}, {"name": "sky", "id": "1"},
+                                         {"name": "Sunset", "id": None}])
+
+    def test_links_use_existing_studio_and_performer_and_cap_tags(self):
+        st = FakeStash(tags={"sunset": "2"})
+        asked = []
+        st.find_named = lambda kind, name: asked.append((kind, name)) or ("55" if kind == "studio" else None)
+        a = S.Applier(st, S.Options(dry_run=True, creator_as="both"), Quiet())
+        many = [f"t{i}" for i in range(S.LINK_TAGS + 10)]
+        scene = self.scene(performers=[{"id": "8", "name": "Alice"}])
+        links = a.apply(scene, sidecar(tags=many))["links"]
+        self.assertEqual((links["creator"]["studio_id"], links["creator"]["performer_id"]), ("55", "8"))
+        self.assertEqual(len(links["tags"]), S.LINK_TAGS)
+        # a second scene by the same creator doesn't ask Stash again
+        a.apply(self.scene(id="9"), sidecar(id=2))
+        self.assertEqual(asked.count(("studio", "alice")), 1)
+        # tag mode "none" still links the tags: they're for browsing, not for writing
+        b = S.Applier(FakeStash(tags={"sunset": "2"}), S.Options(dry_run=True, tag_mode="none", creator_as="none"), Quiet())
+        links = b.apply(self.scene(), sidecar())["links"]
+        self.assertEqual(links["creator"]["studio_id"], None)
+        self.assertIn({"name": "Sunset", "id": "2"}, links["tags"])
+
     def test_overwrite(self):
         st = FakeStash(tags={})
         a = S.Applier(st, S.Options(overwrite=True, tag_mode="existing", creator_as="none"), Quiet())

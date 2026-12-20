@@ -60,6 +60,10 @@
   // One request at a time (the next is scheduled after the last one answered, so a slow Stash
   // doesn't pile up overlapping fetches), and onUpdate only fires when the status actually
   // changed, so an unchanged status doesn't re-render the whole list every 0.7 s (task #589).
+  // A background browser tab skips its polls (task #591): with links opening Stash in more tabs,
+  // only the tab you're looking at asks for status files.
+  function pageHidden() { return typeof document !== "undefined" && !!document.hidden; }
+
   function pollRun(runId, onUpdate, onDone, onError, maxMs) {
     const start = Date.now();
     let stopped = false;
@@ -72,6 +76,7 @@
         stop(); onError("Timed out waiting for the task. It may still be running; see Settings → Logs.");
         return;
       }
+      if (pageHidden()) { timer = setTimeout(tick, 2000); return; }
       const s = await fetchAssetJSON("civitai_status.json").catch(() => null);
       if (stopped) return;
       if (s && s.run_id === runId) {
@@ -289,6 +294,45 @@
     return ce("div", { className: "src-chips" }, chips);
   }
 
+  // ── Open in a new tab (task #591) ─────────────────────────────────────────────
+  // Each row links its creator and tags to Stash's own pages (/studios/<id>/scenes,
+  // /performers/<id>/scenes, /tags/<id>/scenes): real links, so middle-click, Ctrl/Cmd-click and
+  // "Open in new tab" work, and the page's filter state lives in Stash's own URL. A plain click uses
+  // a named target per studio/performer/tag, so clicking the same tag again goes to the tab that
+  // already shows it instead of opening another one. Nothing is fetched until a tab is opened, and
+  // those tabs are ordinary Stash pages: Sourcerer doesn't poll in them (its modal isn't open there).
+  const TAGS_SHOWN = 12;   // per row before "+N more"; the report holds at most 40 (LINK_TAGS)
+  function tabName(kind, id) { return `mrstash-${kind}-${id}`; }
+  function stashLink(kind, id, label, title) {
+    return ce("a", { key: kind + id, className: `src-open-link src-open-${kind}`, href: `/${kind}s/${encodeURIComponent(id)}/scenes`,
+      target: tabName(kind, id), title }, label);
+  }
+
+  const RowLinks = memo(function RowLinks({ links }) {
+    const [all, setAll] = useState(false);
+    if (!links) return null;
+    const c = links.creator;
+    const tags = links.tags || NO_ROWS;
+    const drawn = all ? tags : tags.slice(0, TAGS_SHOWN);
+    return ce("div", { className: "src-open" },
+      c && ce("div", { className: "src-open-who" },
+        ce("span", { className: "src-muted" }, "By "), ce("strong", null, c.username), " ",
+        c.studio_id && stashLink("studio", c.studio_id, "their scenes", `Scenes of the studio ${c.username} in a new tab`),
+        c.performer_id && stashLink("performer", c.performer_id, c.studio_id ? "as performer" : "their scenes",
+          `Scenes with the performer ${c.username} in a new tab`),
+        !c.studio_id && !c.performer_id && ce("span", { className: "src-muted", title: "No studio or performer by this name in Stash yet; apply, then preview again" }, "not in Stash yet"),
+        c.url && ce("a", { className: "src-open-link src-open-civitai", href: `${c.url}/videos`, target: "_blank", rel: "noreferrer",
+          title: `${c.username}'s videos on Civitai, in a new tab` }, ce(IconLink), " videos on Civitai")),
+      tags.length > 0 && ce("div", { className: "src-open-tags" },
+        ce("span", { className: "src-muted" }, "Open tag: "),
+        drawn.map(t => t.id
+          ? stashLink("tag", t.id, t.name, `Scenes tagged ${t.name}, in a new tab`)
+          : ce("span", { key: "n:" + t.name, className: "src-open-link src-open-none", title: "Not a Stash tag yet" }, t.name)),
+        tags.length > drawn.length && ce("button", { type: "button", className: "src-open-more", onClick: () => setAll(true) },
+          `+${tags.length - drawn.length} more`))
+    );
+  });
+
   // Rows are drawn ROW_PAGE at a time ("Show more"): a preview of a whole library can list
   // thousands of scenes, each with a handful of chips, and drawing them all made every keystroke
   // in the filter and every progress update slow (task #589).
@@ -303,13 +347,14 @@
         onChange: () => onToggle(item.scene_id) }),
       ce("div", { className: "src-row-main" },
         ce("div", { className: "src-row-head" },
-          ce("a", { className: "src-row-title", href: `/scenes/${item.scene_id}`, target: "_blank", rel: "noreferrer",
+          ce("a", { className: "src-row-title", href: `/scenes/${item.scene_id}`, target: tabName("scene", item.scene_id),
             title: "Open the scene in a new tab" }, item.title || basename(item.path)),
           item.civitai_url && ce("a", { className: "src-row-link", href: item.civitai_url, target: "_blank", rel: "noreferrer" },
             ce(IconLink), " Civitai")
         ),
         ce("div", { className: "src-row-path", title: item.path }, item.path),
-        ce(DiffChips, { diff: item.diff || {} })
+        ce(DiffChips, { diff: item.diff || {} }),
+        ce(RowLinks, { links: item.links })
       ),
       applied
         ? ce("span", { className: "src-applied" }, ce(IconCheck), " Applied")
@@ -1370,8 +1415,11 @@
     const liveRun = !!st.live && !!status && status.status === "running";
     useEffect(() => {
       if (!active) return undefined;
-      const iv = setInterval(() => { if (!pollingRef.current) poll(); }, st.live || Object.keys(work).length ? 4000 : 10000);
-      return () => clearInterval(iv);
+      const iv = setInterval(() => { if (!pollingRef.current && !pageHidden()) poll(); }, st.live || Object.keys(work).length ? 4000 : 10000);
+      // Back in the foreground: catch up straight away rather than at the next tick.
+      const onVis = () => { if (!pageHidden() && !pollingRef.current) poll(); };
+      document.addEventListener("visibilitychange", onVis);
+      return () => { clearInterval(iv); document.removeEventListener("visibilitychange", onVis); };
     }, [active, !!st.live, Object.keys(work).length]);
 
     const alive = () => aliveRef.current;

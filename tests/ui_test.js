@@ -76,7 +76,9 @@ const taskEffects = {
 const report = (ids) => ({ generated_at: Math.floor(Date.now() / 1000), counts: { unchanged: 4, no_sidecar: 9, failed: 0 },
   pending: ids.map(id => ({ scene_id: id, path: `/data/civitai/${id}.mp4`, title: '', civitai_url: `https://civitai.com/images/${id}`,
     changes: ['title'], diff: { title: { from: null, to: `Post ${id}` }, studio: { from: null, to: 'alice', new: true },
-      tags: [{ name: 'sky', new: false }, { name: 'brand new', new: true }], urls: ['https://civitai.com/images/' + id] } })) });
+      tags: [{ name: 'sky', new: false }, { name: 'brand new', new: true }], urls: ['https://civitai.com/images/' + id] },
+    links: { creator: { username: 'alice', url: 'https://civitai.com/user/alice', studio_id: '5', performer_id: null },
+      tags: [{ name: 'sky', id: '21' }, { name: 'brand new', id: null }, ...Array.from({ length: 13 }, (_, i) => ({ name: `t${i}`, id: String(30 + i) }))] } })) });
 
 function gql(query, v) {
   if (query.includes('configuration { plugins }')) return { configuration: { plugins: JSON.parse(JSON.stringify(settings)) } };
@@ -170,6 +172,21 @@ const byText = (sel, re) => [...d.querySelectorAll(sel)].find(e => re.test(e.tex
   ok(/3 scenes to update/.test(d.querySelector('.src-success-bar').textContent), 'run message shown');
   ok(d.querySelector('.src-chip-new') && /brand new \(new\)/.test(d.querySelector('.src-list').textContent), 'new tags flagged in the diff');
   ok(/Studio: alice \(new\)/.test(d.querySelector('.src-list').textContent), 'new creator studio flagged');
+
+  // Task #591: the creator and the tags open Stash's own pages in new tabs, one named tab per studio/tag.
+  const row0 = d.querySelector('.src-row');
+  const studioA = row0.querySelector('.src-open-studio');
+  ok(studioA && studioA.getAttribute('href') === '/studios/5/scenes' && studioA.target === 'mrstash-studio-5', 'creator links to their studio\'s scenes, in a named tab');
+  const civA = row0.querySelector('.src-open-civitai');
+  ok(civA && civA.href === 'https://civitai.com/user/alice/videos' && civA.target === '_blank' && /noreferrer/.test(civA.rel), 'creator\'s Civitai videos open in a new tab');
+  const tagA = row0.querySelector('.src-open-tag');
+  ok(tagA && tagA.getAttribute('href') === '/tags/21/scenes' && tagA.target === 'mrstash-tag-21' && tagA.textContent === 'sky', 'a tag opens its scene list in a named tab');
+  ok(d.querySelectorAll('.src-row')[1].querySelector('.src-open-tag').target === tagA.target, 'the same tag in another row reuses that tab');
+  ok(row0.querySelector('.src-open-none') && !row0.querySelector('.src-open-none').getAttribute('href'), 'a tag Stash doesn\'t have yet is not a link');
+  ok(row0.querySelector('.src-row-title').target === 'mrstash-scene-1', 'the scene title opens one tab per scene');
+  ok(row0.querySelectorAll('.src-open-tags .src-open-link').length === 12 && /\+3 more/.test(row0.querySelector('.src-open-more').textContent), 'tags are capped per row with +N more');
+  click(row0.querySelector('.src-open-more'));
+  ok(await until(() => row0.querySelectorAll('.src-open-tags .src-open-link').length === 15 && !row0.querySelector('.src-open-more')), '+N more shows the rest');
 
   // Deselect one, apply the rest.
   const checks = d.querySelectorAll('.src-row-check');
@@ -545,6 +562,24 @@ const byText = (sel, re) => [...d.querySelectorAll(sel)].find(e => re.test(e.tex
   statusDelay = 0;
   assets['civitai_status.json'] = { status: 'done', run_id: runA, progress: 100, message: 'Updated 1 scene.', failed: [] };
   ok(await until(() => d.querySelectorAll('.src-row-applied').length === 1, 4000), 'the run finishes and its row is marked');
+
+  // Task #591: a background (hidden) tab doesn't poll, and catches up once it's visible again.
+  let hidden = false;
+  Object.defineProperty(d, 'hidden', { configurable: true, get: () => hidden });
+  const statusPolls = () => assetFetches.filter(f => f.file === 'civitai_status.json').length;
+  nA = tasks.length;
+  click(d.querySelectorAll('.src-row .src-btn')[1]);
+  ok(await until(() => tasks.length === nA + 1), 'an Apply starts (hidden tab check)');
+  hidden = true;
+  await sleep(800);
+  const hp = statusPolls();
+  await sleep(2500);
+  ok(statusPolls() === hp, `no status polls while the tab is hidden (${statusPolls() - hp})`);
+  hidden = false;
+  ok(await until(() => statusPolls() > hp, 3000), 'polling resumes when the tab is visible again');
+  const runH = tasks[nA].args.find(a => a.key === 'run_id').value.str;
+  assets['civitai_status.json'] = { status: 'done', run_id: runH, progress: 100, message: 'Updated 1 scene.', failed: [] };
+  ok(await until(() => d.querySelectorAll('.src-row-applied').length === 2, 4000), 'that run finishes too');
 
   // Closing the modal mid-run stops the status poll.
   nA = tasks.length;

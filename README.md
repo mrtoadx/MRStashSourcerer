@@ -12,6 +12,8 @@ A Stash plugin that fills your library in from where the files came from. It can
 
    **Look up on Civitai** does the same for files named after a Civitai image id (`48213380.mp4`, `48213380_name.png`) that have no sidecar, such as files from another downloader: it asks Civitai for the image's metadata, writes the sidecar and fills the scene. See [Looking up metadata on Civitai](#looking-up-metadata-on-civitai).
 
+   Each previewed scene also says **who made it and its tags, as links that open in a new tab**: the creator's scenes in Stash and their videos on Civitai, and each tag's scene list in Stash. See [Opening the creator and tags in new tabs](#opening-the-creator-and-tags-in-new-tabs).
+
    **Preview** lists every scene that would change and what would change: the new title, date, studio, URLs and each tag. New tags and studios are marked *(new)*. Nothing is written until you **apply**, either everything selected or one row at a time. By default only empty fields are filled, and URLs and tags are only ever added, so a second run changes nothing. **Options** holds the settings below. They're saved as the plugin's settings, so the scan hook uses them too.
 
 2. **Folder Tags.** Pick a library folder in the tree, then add tags to (or remove them from) every scene, image and gallery in it and its sub-folders. With *save as a rule* on, new files that a scan finds under that folder get the same tags automatically. The rules list shows every saved rule. You can delete rules there, re-apply all of them to what's already in their folders, and **import** the rules the Filename Sanitizer (MRStashSanitize) has saved.
@@ -264,6 +266,22 @@ The collection sync writes a sidecar for everything it downloads, and for files 
 
 It looks up at most `civitai_lookup_max` (100) files per run; the rest are left for the next run, which skips everything that has a sidecar now. It stops at once on a persistent 429 or a refused key, and after three errors in a row. An id Civitai doesn't know (or that the key can't see) is counted as *not on Civitai* and asked again next run. `dry_run=true` only counts the candidates and calls nothing. It uses the Civitai API key from the Collections tab; without one, only public safe-for-work images can be found. The file's folder must be writable by Stash. `civitai_path_filter` limits it like Preview. The result is in `assets/civitai_lookup.json` (per file: scene, path, id, `filled`/`written`/`not_found`/`rate_limited`/`error`).
 
+### Opening the creator and tags in new tabs
+
+Under each scene in the Civitai Info preview:
+
+- **By *username*: their scenes** opens the studio named after the Civitai user (`/studios/<id>/scenes`), or the performer when creators are recorded as performers, so you see everything of theirs you already have. **videos on Civitai** opens `civitai.com/user/<name>/videos`. A creator with no studio or performer in Stash yet says *not in Stash yet*: apply, then preview again.
+- **Open tag:** each of the sidecar's tags (post tags first) opens that tag's scene list (`/tags/<id>/scenes`), where Stash's own filter bar narrows it further. A tag Stash doesn't have yet is shown greyed, without a link.
+
+They are ordinary links, so middle-click, Ctrl/Cmd-click, long-press and *Open in new tab* all work, and each tab is a normal Stash page whose filters live in its own address. Why links and not tabs inside the modal: Stash already has these list pages with paging, sorting and filters in the URL, and browser tabs come with back/forward, bookmarks and side-by-side windows; tabs inside a modal would have none of that and would have to fetch and draw scene lists themselves.
+
+Performance, and the limits chosen:
+
+- **Nothing loads until you open it.** The links are worked out during Preview from what it mostly loads anyway: Stash's tag list (once per preview), the studio/performer looked up once per creator name (cached for the run, shared with the lookups the preview already makes). Opening a link costs one normal Stash page load; nothing asks Civitai.
+- **One tab per creator, tag and scene.** A plain click opens a tab named after it (`mrstash-tag-21`, `mrstash-studio-5`, `mrstash-scene-7`), so clicking the same tag again, from any row, goes back to the tab already showing it instead of opening another. The browser reloads that tab at the link's address, so filters you added there are reset. Middle-click and Ctrl-click always open a fresh tab (that's the browser's call). Civitai links open in a plain new tab with `noreferrer`, so civitai.com can't reach back into Stash; they aren't de-duplicated.
+- **Caps.** The report keeps at most 40 tags per scene (`LINK_TAGS` in `MRStashSourcerer.py`), and a row shows 12 before **+N more**. Rows are still drawn 200 at a time. The links are only worked out for Preview, not by the scan hook or Apply.
+- **No polling in background tabs.** The opened tabs don't run Sourcerer's modal, so they don't poll at all. And when the tab with the modal is in the background, its status poll and the Collections tab's refresh pause (they skip while `document.hidden`) and catch up when you come back.
+
 ### Why not gallery-dl
 
 The stock Stash container has `python3` but no pip packages, and Sourcerer only uses the standard library. So the parts of gallery-dl that Civitai Collection Sync used are ported to `urllib` in `civitai_sync.py`: the tRPC calls (`collection.getAllUser` / `getById`, `image.getInfinite`, `post.getInfinite`, `post.get`, `tag.getVotableTags`, `image.getGenerationData`) with the same headers and cursor paging; the packed-answer decoding; the media URL rules; resumable `.part` downloads; the rate cap; and the 429 handling. Civitai's internal API is undocumented and can change. If listing or syncing starts failing with "answered in an unexpected shape", compare `civitai_sync.py` with gallery-dl's `extractor/civitai.py`.
@@ -291,6 +309,8 @@ The Python tests use a fake Stash. They cover the sidecar → scene values, dry 
 - Not in MRStashRepository's `plugins.txt` yet. Add `MRStashSourcerer https://github.com/mrtoadx/MRStashSourcerer.git` there once this is pushed.
 
 ## History
+
+- **2026-12-20 (task #591):** open the creator and tags in new tabs (2.5.0). Each Civitai Info preview row links the creator (their studio or performer's scenes in Stash, their videos on Civitai) and up to 40 tags (each tag's scene list), as real links with one named tab per creator/tag/scene; the preview report gains `links`. Status polls pause while the page is in the background. See [Opening the creator and tags in new tabs](#opening-the-creator-and-tags-in-new-tabs).
 
 - **2026-12-20 (task #589):** Civitai Info no longer slows down the longer it stays open (2.4.1). The status poll redrew every scene row every 0.7 s while a task ran, ran on `setInterval` so a slow Stash stacked overlapping requests, and gave each poll a new `?t=` address (a new cached response every time); the whole report was drawn at once, and every row got new callbacks on every render. Now polls run one at a time with `cache: "no-store"`, only a changed status redraws, rows are memoised and drawn 200 at a time (**Show more**), and the Collections tab's poll only redraws when something changed (plus once a minute for the "last heard" times).
 
