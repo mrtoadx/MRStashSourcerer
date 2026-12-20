@@ -596,3 +596,12 @@ const byText = (sel, re) => [...d.querySelectorAll(sel)].find(e => re.test(e.tex
   console.log(failures ? `${failures} FAILED` : 'all passed');
   process.exit(failures ? 1 : 0);
 })().catch(e => { console.log('FAIL exception ' + e.stack); process.exit(1); });
+
+// Task #597: Stash's filter sidebar marks red (excluded) items as "not ..." so they don't read as
+// "switched off". Stash's own class names; a rename upstream would silently drop the hint.
+{
+  const css = fs.readFileSync(path.join(__dirname, '..', 'MRStashSourcerer.css'), 'utf8');
+  const rule = sel => { const m = css.match(new RegExp(sel.replace(/[.:]/g, '\\$&') + '\\s*\\{([^}]*)\\}')); return m ? m[1] : ''; };
+  ok(/content:\s*"not "/.test(rule('.excluded-object-label::before')), 'red filter items are labelled "not"');
+  ok(/content:\s*"Hides anything with:"/.test(rule('.excluded-list::before')), 'the red list says it hides matches');
+}
