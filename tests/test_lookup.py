@@ -92,9 +92,13 @@ class LookupTest(unittest.TestCase):
             json.dump({"schema": "civitai-collection-sync/1", "id": 222, "file": "222.mp4"}, fh)
         stash = FakeStash(scenes={"1": self.scene("1", a), "2": self.scene("2", b), "3": self.scene("3", c)},
                           settings=self.settings())
+        stash.libs = [self.dir]
         fake = LookupCivitai({111: image(111, postId=900)})
         msg = self.run_lookup(stash, fake)
         self.assertIn("Wrote 1 sidecar", msg)
+        # task #692: the recipe export for LewdGen is refreshed with the new sidecar
+        recipes = json.load(open(os.path.join(self.assets, CS.RECIPES_FILE)))["recipes"]
+        self.assertEqual([r["id"] for r in recipes], [111])
         side = json.load(open(os.path.join(self.dir, "111.json")))
         self.assertEqual(side["schema"], CS.SCHEMA)
         self.assertEqual(side["id"], 111)

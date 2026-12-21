@@ -62,6 +62,8 @@ class FakeStash:
         return self.settings
 
     def gql(self, query, variables=None):
+        if "configuration { general { stashes" in query:     # the library folders (recipe export)
+            return {"configuration": {"general": {"stashes": [{"path": p} for p in getattr(self, "libs", [])]}}}
         if query.startswith("query Item"):
             find = query.split("{")[1].split("(")[0].strip()
             return {find: self.items.get(variables["id"])}
