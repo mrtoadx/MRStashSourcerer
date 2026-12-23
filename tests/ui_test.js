@@ -275,11 +275,11 @@ const byText = (sel, re) => [...d.querySelectorAll(sel)].find(e => re.test(e.tex
       { id: '100', name: 'Faves', type: 'Image', folder: '/data/civitai/Faves', enabled: true, added: 1 },
       { id: '101', name: 'Old', type: 'Image', folder: '/data/civitai/Old', enabled: true, added: 2, max_files: 5 }]) };
   assets['civitai_sync.json'] = { updated_at: 0, has_api_key: false, root: '/data/civitai', next_round_at: 0,
-    loop: { wanted: false, state: 'stopped', heartbeat: now - 5000 },
+    loop: { wanted: false, state: 'stopped', heartbeat: now - 5000 }, bytes: 3651534546,
     collections: [
-      { id: '100', folder: '/data/civitai/Faves', total: 50, on_disk: 20, left: 30, backoff_until: now + 3600, backing_off: true,
+      { id: '100', folder: '/data/civitai/Faves', total: 50, on_disk: 20, left: 30, bytes: 3650722201, backoff_until: now + 3600, backing_off: true,
         backoff_level: 1, last_end: now - 600, last_result: 'rate_limited', last_downloaded: 3, last_skipped: 17, last_error: 'Civitai rate-limited this run; backing off' },
-      { id: '101', folder: '/data/civitai/Old', total: null, on_disk: 7, last_end: now - 90000, last_result: 'error', last_downloaded: 0, last_skipped: 7,
+      { id: '101', folder: '/data/civitai/Old', total: null, on_disk: 7, bytes: 812345, last_end: now - 90000, last_result: 'error', last_downloaded: 0, last_skipped: 7,
         last_error: 'something broke' }] };
   const nTasks = tasks.length;
   click(byText('.src-tab-btn', /Collections/));
@@ -287,6 +287,9 @@ const byText = (sel, re) => [...d.querySelectorAll(sel)].find(e => re.test(e.tex
   ok(await until(() => tasks.slice(nTasks).some(t => t.task_name === 'Civitai sync status')), 'an old view is refreshed on open');
   const card = id => d.querySelector(`.src-ccard[data-id="${id}"]`);
   ok(/20 of 50 on disk · 30 left/.test(card('100').textContent), 'collection size, files on disk and files left shown');
+  ok(/· 3\.4 GB/.test(card('100').textContent) && /7 on disk · collection size not known yet.*· 793 KB/.test(card('101').textContent),
+    'space on disk shown per collection');
+  ok(/3\.4 GB on disk/.test(d.querySelector('.src-cs-total').textContent), 'total space on disk shown with the list');
   ok(parseFloat(card('100').querySelector('.src-cbar i').style.width) === 40, 'progress bar filled to on-disk / size');
   ok(/resting until/.test(card('100').textContent) && /Sync now overrides/.test(card('100').textContent), 'backoff shows when it rests until');
   ok(/Last run: rate-limited · 3 new · 17 already had/.test(card('100').textContent), 'last run shown');

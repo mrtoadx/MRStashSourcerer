@@ -21,12 +21,12 @@ It behaves like Civitai Collection Sync:
 
 From top to bottom:
 
-- **Status.** Whether the scheduled sync is actually running, read from Stash's job queue and the sync's heartbeat. It says *running* (with what it's doing now and how far the round has got), *queued* (behind other Stash tasks), *stepping aside* (it let another task go first and queues itself again after it), *syncing one round*, *paused*, or *should be running but isn't* (Stash restarted or the task was cancelled; it says how to start it again). **Sync now** runs one round over every collection that's on. **Pause scheduled sync** runs *Stop Civitai sync* (after asking), and **Resume scheduled sync** starts the keeps-running task. **Refresh** recounts files on disk. A running sync steps aside for a moment to let that happen.
+- **Status.** Whether the scheduled sync is actually running, read from Stash's job queue and the sync's heartbeat. It says *running* (with what it's doing now and how far the round has got), *queued* (behind other Stash tasks), *stepping aside* (it let another task go first and queues itself again after it), *syncing one round*, *paused*, or *should be running but isn't* (Stash restarted or the task was cancelled; it says how to start it again). **Sync now** runs one round over every collection that's on. **Pause scheduled sync** runs *Stop Civitai sync* (after asking), and **Resume scheduled sync** starts the keeps-running task. **Refresh** recounts files and space on disk. A running sync steps aside for a moment to let that happen.
 - **Civitai API key.** Paste the key and **Save key** (or press Enter). It goes into the `civitai_api_key` plugin setting, and the field empties. From then on the page only says **A key is saved** or **No key saved**. It never puts the saved key back into the page. Paste a new key to replace it, or **Clear** it (after asking).
-- **Synced collections.** One card per collection:
+- **Synced collections.** The heading shows how many there are and how much space they take together (*Synced collections (4) · 12.6 GB on disk*). One card per collection:
   - its name (linked to Civitai) and type, and an **On/Off** switch that leaves it out of the rounds;
   - its folder, with **Change** to pick another one in the library tree;
-  - a progress bar with *N of M on disk · K left* (the collection size comes from the last sync that listed it);
+  - a progress bar with *N of M on disk · K left · 3.4 GB* (the collection size comes from the last sync that listed it; the space is what the folder's files take, see [Space on disk](#space-on-disk));
   - while it syncs, this run's *checked / new / already had*;
   - the last run (*done*, *stopped at the per-round cap*, *rate-limited* or *error*, its counts and when);
   - after a 429, **resting until** a time (*Sync now* overrides it);
@@ -45,6 +45,12 @@ The **folder picker** is an in-page dialog showing the Stash library tree (the s
 ![Adding collections](screenshots/collections-add.png)
 
 On a phone the modal fills the screen. Buttons and fields get bigger, and the fields use 16 px text so iOS doesn't zoom into them. While the tab is showing, it re-reads the status every 10 s, or every 4 s while something runs. It keeps everything, including the list from Civitai and unsaved pacing edits, when you switch tabs. Turning a collection on or off, changing its folder or limit, removing it, and adding one from the list are written straight into the `civitai_sync_collections` setting. They don't wait for the sync to step aside, and a running sync picks them up the next time it hands over. (The screenshots are from a mock-up harness with made-up data, not a live Stash.)
+
+## Space on disk
+
+Each card shows how much space its collection's folder takes, and the *Synced collections* heading shows the total. It's the size of every file the folder holds directly: the media, the `.json` sidecars and the `.workflow.json` / `.prompt.json` files. Downloads still in progress (`.part`), temporary files, hidden files and sub-folders aren't counted. A folder two collections share counts once in the total. The numbers are in `assets/civitai_sync.json` (`bytes` per collection and overall), so the phone apps can show them too.
+
+It's kept cheap: the page only reads `civitai_sync.json`, and the counts and sizes are worked out when the sync writes that file (after each collection, at the end of a round, while waiting, and on **Refresh**). Even then a folder is only read again if it has changed. Every file the sync adds is written under a temporary name and moved into place, which changes the folder's modification time, so `civitai_sync_usage.json` in the state folder keeps each folder's counts and bytes with that time and reuses them while it's the same (a folder that changed in the last 2 s is always read, since its time may change again within the same tick). A file changed in place by another tool doesn't touch the folder's time, so its new size shows after the next file is added or after **Refresh**, which recounts every folder.
 
 ## The API key
 
@@ -91,7 +97,7 @@ This relies on Stash's job descriptions reading `Running plugin task: <task name
 | Sync Civitai collections once | `collections_sync_once` | one round; `collection` = just that one, now, ignoring backoff |
 | Stop Civitai sync | `collections_stop` | ends the loop and the round in progress |
 | List my Civitai collections | `collections_list` | writes `assets/civitai_collections.json` |
-| Civitai sync status | `collections_status` | refreshes `assets/civitai_sync.json` (files on disk, files left, files with metadata) |
+| Civitai sync status | `collections_status` | refreshes `assets/civitai_sync.json` (files on disk, files left, files with metadata, space on disk), recounting every folder |
 | Add Civitai collection | `collections_add` | `collection`, `folder`, `enabled`, `max_files`; adding one that's there changes its folder, on/off or limit |
 | Remove Civitai collection | `collections_remove` | `collection`; stops syncing it, its files stay |
 | Re-check Civitai collection | `collections_recheck` | `collection`; forgets what was downloaded, so the next run looks at every item again (deleted files come back) |
@@ -104,13 +110,13 @@ Every mode accepts `run_id`, which is echoed in the status file, so a UI can tel
 | File | What |
 |---|---|
 | `civitai_sync_status.json` | the running task: `status` (`running`, `done`, `error`), `message`, `progress`, `run_id`, `current` (collection, checked / total, new, skipped) |
-| `civitai_sync.json` | every configured collection: folder, on/off, its own `max_files`, `total` (collection size), `on_disk`, `left`, `with_metadata` (files on disk with a Civitai `.json` sidecar), `backoff_level` / `backoff_until` / `backing_off`, `last_result` (`ok`, `capped`, `rate_limited`, `error`), `last_error`, last run's counts; plus the loop (`wanted`, `alive`, `state`), `next_round_at`, the round in progress and the pacing settings |
+| `civitai_sync.json` | every configured collection: folder, on/off, its own `max_files`, `total` (collection size), `on_disk`, `left`, `with_metadata` (files on disk with a Civitai `.json` sidecar), `bytes` (space the folder's files take), `backoff_level` / `backoff_until` / `backing_off`, `last_result` (`ok`, `capped`, `rate_limited`, `error`), `last_error`, last run's counts; plus `bytes` for all of them together (a folder shared by two collections counted once), the loop (`wanted`, `alive`, `state`), `next_round_at`, the round in progress and the pacing settings |
 | `civitai_import.json` | the last import or preview from Civitai Collection Sync: per collection its Docker and Stash folders, archive entries, files recognised on disk, `action` (`added`, `merged`, `kept`, `skipped`, `error`) and a note |
 | `civitai_lookup.json` | the last *Look up Civitai metadata*: candidates, counts (`written`, `filled`, `not_found`, `failed`, `left`), why it stopped, and per file the scene, path, Civitai id and result |
 | `civitai_recipes.json` | the generation recipes for LewdGen (see [Recipes for LewdGen](recipes.md)) |
 | `civitai_collections.json` | the account's collections from the last *List*: id, name, type, private or public, `syncable` (with a reason if not), whether it's set up and where, a suggested folder |
 
-The state itself (`civitai_sync_state.json`: per-collection status, backoff, the round in progress, the loop's heartbeat; `civitai_sync_archives/<collection>-<folder hash>.txt`: downloaded image ids, and `….uuids.txt`: the file uuids imported from the Docker service's archive; `civitai_sync_listings/`: the current round's listings) is in `assets/` too, unless you set **Civitai sync: state folder** (`civitai_sync_state_dir`). Set it to a folder outside the plugin (e.g. `/root/.stash/sourcerer-state`) to keep the state when the plugin is reinstalled or updated from the index. Losing the state is harmless for files already on disk (they're skipped), but files you deleted locally would come back, and the backoff starts over.
+The state itself (`civitai_sync_state.json`: per-collection status, backoff, the round in progress, the loop's heartbeat; `civitai_sync_usage.json`: the cached counts and space per folder; `civitai_sync_archives/<collection>-<folder hash>.txt`: downloaded image ids, and `….uuids.txt`: the file uuids imported from the Docker service's archive; `civitai_sync_listings/`: the current round's listings) is in `assets/` too, unless you set **Civitai sync: state folder** (`civitai_sync_state_dir`). Set it to a folder outside the plugin (e.g. `/root/.stash/sourcerer-state`) to keep the state when the plugin is reinstalled or updated from the index. Losing the state is harmless for files already on disk (they're skipped), but files you deleted locally would come back, and the backoff starts over.
 
 ## Sync settings
 

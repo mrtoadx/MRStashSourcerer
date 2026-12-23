@@ -10,6 +10,7 @@
 
 ## History
 
+- **2026-12-23 (task #1215):** space on disk for synced collections (2.8.0). Each card in the Collections tab shows how much space its folder takes, and the *Synced collections* heading shows the total. `civitai_sync.json` gains `bytes` per collection and overall, cached per folder by its modification time in `civitai_sync_usage.json`, so unchanged folders aren't read again; **Refresh** recounts everything. See [Space on disk](collection-sync.md#space-on-disk).
 - **2026-12-20 (task #692):** recipes for LewdGen (2.7.0). Sidecars carry `hashes` and `civitai_resources` at the top level, and `generation` gains the model hash and schedule type. `assets/civitai_recipes.json` collects the generation recipes of the library's sidecars (after every sync round and look-up, or the *Export recipes for LewdGen* task, `civitai_recipes_max`), which LewdGen imports as known-good recipes through Stash or the MRStashDeviceAuth sidecar (0.12.1). See [Recipes for LewdGen](recipes.md).
 - **2026-12-20:** a Move over preview now says it's only a preview (2.6.1). The automatic preview after **Browse…** looked like a finished import, with every row saying *will be added*, so it was easy to stop there with no collections set up. The report now starts with "Preview only: nothing is set up yet" and an **Import N** button.
 - **2026-12-20:** `with_metadata` in `civitai_sync.json` (2.6.1): per collection, how many of the files on disk have a Civitai `.json` metadata sidecar, so MR Stash iOS can show it next to the download progress (task #641).

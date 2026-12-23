@@ -7,6 +7,7 @@ import os
 import struct
 import sys
 import tempfile
+import time
 import unittest
 import urllib.parse
 import zlib
@@ -388,6 +389,72 @@ class TestSync(Base):
         self.assertEqual(CS.folder_counts(folder), (3, 2))
         self.assertEqual(CS.count_files(folder), 3)
         self.assertEqual(CS.folder_counts(os.path.join(self.lib, "missing")), (0, 0))
+
+    def test_folder_scan_counts_bytes_of_finished_files(self):
+        folder = os.path.join(self.lib, "bytes")
+        os.makedirs(os.path.join(folder, "sub"))
+        for name, size in (("1.png", 1000), ("1.json", 20), ("2.mp4", 5000), ("2.workflow.json", 7),
+                           ("3.png.part", 400), ("4.json.tmp", 9), (".hidden", 50), ("sub/9.png", 60)):
+            with open(os.path.join(folder, name), "wb") as fh:
+                fh.write(b"x" * size)
+        self.assertEqual(CS.folder_scan(folder), {"files": 2, "with_metadata": 1, "bytes": 6027})
+        self.assertEqual(CS.folder_scan(os.path.join(self.lib, "missing")), {"files": 0, "with_metadata": 0, "bytes": 0})
+
+    def _quiet(self, folder, age=3600):
+        t = time.time() - age
+        os.utime(folder, (t, t))
+
+    def test_folder_usage_reads_a_folder_again_only_when_it_changed(self):
+        folder = os.path.join(self.lib, "cached")
+        os.makedirs(folder)
+        with open(os.path.join(folder, "1.png"), "wb") as fh:
+            fh.write(b"x" * 100)
+        self._quiet(folder)
+        cache = os.path.join(self.root, "usage.json")
+        scans, real = [], CS.folder_scan
+        CS.folder_scan = lambda f: scans.append(f) or real(f)
+        try:
+            self.assertEqual(CS.folder_usage([folder], cache)[folder]["bytes"], 100)
+            self.assertEqual(CS.folder_usage([folder, folder], cache)[folder]["bytes"], 100)
+            self.assertEqual(len(scans), 1, "an unchanged folder comes from the cache")
+            # a file growing in place doesn't touch the folder: still the cached value until Refresh
+            with open(os.path.join(folder, "1.png"), "ab") as fh:
+                fh.write(b"x" * 50)
+            self.assertEqual(CS.folder_usage([folder], cache)[folder]["bytes"], 100)
+            self.assertEqual(CS.folder_usage([folder], cache, fresh=True)[folder]["bytes"], 150)
+            self.assertEqual(len(scans), 2)
+            # a new file (moved into place) changes the folder's mtime: read again
+            with open(os.path.join(folder, "2.png"), "wb") as fh:
+                fh.write(b"x" * 10)
+            self._quiet(folder, 1800)
+            self.assertEqual(CS.folder_usage([folder], cache)[folder], {"files": 2, "with_metadata": 0, "bytes": 160})
+            self.assertEqual(len(scans), 3)
+            # a folder that changed a moment ago isn't trusted from the cache
+            os.utime(folder)
+            CS.folder_usage([folder], cache)
+            CS.folder_usage([folder], cache)
+            self.assertEqual(len(scans), 5)
+            # a broken cache file is just ignored
+            with open(cache, "w") as fh:
+                fh.write("{not json")
+            self.assertEqual(CS.folder_usage([folder], cache)[folder]["bytes"], 160)
+        finally:
+            CS.folder_scan = real
+
+    def test_view_shows_bytes_per_collection_and_in_total(self):
+        civ, stash = self.setup_one(3)
+        self.once(stash, civ)
+        folder = os.path.join(self.lib, "faves")
+        expect = sum(os.path.getsize(os.path.join(folder, n)) for n in os.listdir(folder))
+        view = load(os.path.join(self.assets, CS.VIEW_FILE))
+        self.assertEqual(view["collections"][0]["bytes"], expect)
+        self.assertEqual(view["bytes"], expect)
+        # a second collection in the same folder doesn't count its files twice in the total
+        other = self.col("200", "Same folder")
+        s = CS.SyncSettings(self.settings([self.col(), other]))
+        view = CS.write_view(CS.Store(self.assets), s, self.assets, time.time())
+        self.assertEqual([c["bytes"] for c in view["collections"]], [expect, expect])
+        self.assertEqual(view["bytes"], expect)
 
     def test_second_run_fetches_only_what_is_new(self):
         civ, stash = self.setup_one(2)
